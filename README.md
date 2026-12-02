@@ -9,10 +9,11 @@ Aplikasi web klasifikasi sampah cerdas berbasis *Computer Vision* & *Deep Learni
 
 [![Live Website](https://img.shields.io/badge/🌐_Live_Website-sortara.web.id-10B981?style=for-the-badge&logo=googlechrome&logoColor=white)](https://sortara.web.id)
 <br>
+[![Version](https://img.shields.io/badge/Version-v1.1.0-111111)](https://github.com/Zumivy-iypan/Sortara/releases/tag/v1.1.0)
 [![Python Version](https://img.shields.io/badge/Python-3.12%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![TensorFlow](https://img.shields.io/badge/TensorFlow-2.16%2B-FF6F00?logo=tensorflow&logoColor=white)](https://tensorflow.org/)
-[![Tests](https://img.shields.io/badge/Tests-17%20Passed-brightgreen?logo=pytest&logoColor=white)](https://pytest.org/)
+[![Tests](https://img.shields.io/badge/Tests-60%20Passed-brightgreen?logo=pytest&logoColor=white)](https://pytest.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > 🚀 **Aplikasi telah resmi go-live dan dapat diakses publik secara online di: [https://sortara.web.id](https://sortara.web.id)**
@@ -46,6 +47,10 @@ Aplikasi SORTARA telah aktif di cloud server dan siap digunakan oleh publik:
   Menyajikan panduan tempat sampah bersandi warna, estimasi waktu terurai di alam, serta dampak ekologis dari material sampah.
 - **Dashboard Evaluasi Model Interaktif:**
   Halaman metrik komprehensif yang menampilkan *Confusion Matrix*, *Classification Report* (Precision, Recall, F1-Score), kurva *Training History*, dan distribusi dataset.
+- **Asisten AI "Tanya Tara" (Chatbot FAQ):**
+  Chatbot terfokus domain sampah & aplikasi SORTARA dengan dukungan hybrid Gemini API + fallback mesin FAQ TF-IDF lokal beserta guardrail ketat di luar topik.
+- **Antarmuka Adaptif & Tema Gelap/Terang:**
+  Toggle Dark/Light mode dengan kontras tinggi dan responsif desktop maupun mobile.
 - **Production-Ready & Secure:**
   Dilengkapi konfigurasi reverse proxy Nginx, proteksi CSRF, rate limiting anti-DDoS, dan template deployment systemd.
 
@@ -61,7 +66,8 @@ Sorta Project/
 ├── deploy/                  # Skrip & konfigurasi deployment VPS
 │   ├── nginx_sorta.conf     # Konfigurasi reverse proxy Nginx + WebSocket + Rate Limit
 │   ├── setup_vps.sh         # Skrip instalasi otomatis untuk Ubuntu/Debian
-│   └── sorta.service        # Service daemon Systemd
+│   ├── sorta.service        # Service daemon Systemd
+│   └── update_vps.sh        # Skrip update aplikasi & restart service di VPS
 ├── docs/                    # Dokumentasi teknis, PRD, dan laporan evaluasi
 │   ├── EVALUATION_REPORT.md
 │   └── PRD.md
@@ -71,6 +77,7 @@ Sorta Project/
 ├── notebooks/               # Eksperimen & pelatihan model MobileNetV2
 ├── scripts/                 # Skrip utilitas dataset & evaluasi offline
 ├── src/sortara/             # Package modul inti (Clean Architecture)
+│   ├── chatbot.py           # Mesin chatbot AI "Tanya Tara" & guardrail FAQ
 │   ├── config.py            # Konfigurasi konstanta & aturan pemilahan
 │   ├── evaluation.py        # Modul evaluasi metrik model
 │   ├── predictor.py         # Pipeline inferensi klasifikasi
@@ -79,7 +86,8 @@ Sorta Project/
 │   └── validator.py         # Validator integritas file unggahan
 ├── tests/                   # Automated unit test suite (Pytest)
 ├── .streamlit/
-│   └── config.toml          # Konfigurasi server & tema Streamlit
+│   ├── config.toml          # Konfigurasi server & tema Streamlit
+│   └── secrets.toml.example # Contoh template konfigurasi Gemini API Key
 ├── pyproject.toml           # Metadata proyek & konfigurasi toolchain
 ├── requirements.txt         # Daftar pustaka Python dependensi
 ├── streamlit_app.py         # Titik masuk utama aplikasi web Streamlit
@@ -117,13 +125,20 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 4. Jalankan Unit Test
+### 4. Konfigurasi Gemini API (Opsional)
+Jika ingin mengaktifkan mode Gemini API pada fitur **Tanya Tara**, salin file contoh secret lalu isi API key Anda:
+```bash
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml
+```
+*(Tanpa API key pun chatbot **Tanya Tara** tetap berjalan normal menggunakan mesin FAQ TF-IDF lokal).*
+
+### 5. Jalankan Unit Test
 Pastikan seluruh modul berfungsi normal:
 ```bash
 pytest
 ```
 
-### 5. Jalankan Aplikasi Web
+### 6. Jalankan Aplikasi Web
 ```bash
 streamlit run streamlit_app.py
 ```

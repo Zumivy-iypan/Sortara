@@ -1,6 +1,9 @@
 import base64
 import json
+import os
 import sys
+import time
+from collections.abc import Iterator
 from html import escape
 from io import BytesIO
 from pathlib import Path
@@ -14,6 +17,7 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from sortara.chatbot import SortaraChatbot  # noqa: E402
 from sortara.config import (  # noqa: E402
     APP_DESCRIPTION,
     APP_NAME,
@@ -43,7 +47,7 @@ st.set_page_config(
 
 # Inisialisasi state sesi secara terpusat
 if "active_page" not in st.session_state:
-    st.session_state["active_page"] = "classify"  # "classify" | "categories" | "evaluation"
+    st.session_state["active_page"] = "classify"  # "classify" | "categories" | "chat" | "evaluation" | "about"
 if "classification_done" not in st.session_state:
     st.session_state["classification_done"] = False
 if "last_prediction" not in st.session_state:
@@ -54,6 +58,12 @@ if "active_source" not in st.session_state:
     st.session_state["active_source"] = "none"  # "camera" | "upload" | "sample" | "none"
 if "camera_widget_version" not in st.session_state:
     st.session_state["camera_widget_version"] = 0
+if "chat_messages" not in st.session_state:
+    st.session_state["chat_messages"] = []
+if "chat_last_topic" not in st.session_state:
+    st.session_state["chat_last_topic"] = None
+if "pending_chat_prompt" not in st.session_state:
+    st.session_state["pending_chat_prompt"] = None
 
 
 
@@ -65,6 +75,38 @@ def get_waste_predictor(model_path_str: str, labels_path_str: str) -> WastePredi
         labels_path=Path(labels_path_str),
         strict_model_loading=False,
     )
+
+
+@st.cache_resource(max_entries=1)
+def get_sortara_chatbot() -> SortaraChatbot:
+    """Memuat mesin FAQ Tanya SORTARA sekali dalam cache resource Streamlit."""
+    return SortaraChatbot()
+
+
+def _get_gemini_config() -> tuple[str, str]:
+    """Mengambil API key dan nama model Gemini secara aman dari st.secrets atau environment."""
+    api_key = ""
+    model_name = ""
+    try:
+        api_key = str(st.secrets.get("GEMINI_API_KEY", "") or "").strip()
+        model_name = str(st.secrets.get("GEMINI_MODEL", "") or "").strip()
+    except Exception:
+        pass
+    if not api_key:
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
+    if not model_name:
+        model_name = os.environ.get("GEMINI_MODEL", "").strip()
+    return api_key, model_name
+
+
+def stream_chat_response(text: str) -> Iterator[str]:
+    """Mengalirkan teks jawaban chatbot per potongan kata secara cepat dan mulus."""
+    tokens = text.split(" ")
+    total = len(tokens)
+    delay = 0.008 if total <= 45 else 0.003
+    for idx, token in enumerate(tokens):
+        yield token if idx == total - 1 else f"{token} "
+        time.sleep(delay)
 
 
 @st.cache_data(max_entries=12)
@@ -1774,46 +1816,51 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] {
 /* ============================================================================
    GAYA TOMBOL & HOVER KONSISTEN DI MODE TERANG (DEFAULT)
    ============================================================================ */
-[data-testid="stMain"] .stButton button[kind="primary"],
-[data-testid="stMain"] button[data-testid="stBaseButton-primary"] {
+.stMain .stButton button[kind="primary"],
+.stMain button[data-testid="stBaseButton-primary"] {
     background-color: #111111 !important;
     color: #ffffff !important;
     border: 1px solid #111111 !important;
     font-weight: 700 !important;
     transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease !important;
 }
-[data-testid="stMain"] .stButton button[kind="primary"] *,
-[data-testid="stMain"] button[data-testid="stBaseButton-primary"] * {
+.stMain .stButton button[kind="primary"] *,
+.stMain button[data-testid="stBaseButton-primary"] * {
     color: #ffffff !important;
 }
-[data-testid="stMain"] .stButton button[kind="primary"]:hover,
-[data-testid="stMain"] .stButton button[kind="primary"]:focus,
-[data-testid="stMain"] .stButton button[kind="primary"]:active,
-[data-testid="stMain"] button[data-testid="stBaseButton-primary"]:hover,
-[data-testid="stMain"] button[data-testid="stBaseButton-primary"]:focus {
+.stMain .stButton button[kind="primary"]:hover,
+.stMain .stButton button[kind="primary"]:focus,
+.stMain .stButton button[kind="primary"]:focus-visible,
+.stMain .stButton button[kind="primary"]:active,
+.stMain button[data-testid="stBaseButton-primary"]:hover,
+.stMain button[data-testid="stBaseButton-primary"]:focus,
+.stMain button[data-testid="stBaseButton-primary"]:focus-visible {
     background-color: #16a34a !important;
     border-color: #15803d !important;
     color: #ffffff !important;
 }
-[data-testid="stMain"] .stButton button[kind="primary"]:hover *,
-[data-testid="stMain"] .stButton button[kind="primary"]:focus *,
-[data-testid="stMain"] button[data-testid="stBaseButton-primary"]:hover * {
+.stMain .stButton button[kind="primary"]:hover *,
+.stMain .stButton button[kind="primary"]:focus *,
+.stMain .stButton button[kind="primary"]:focus-visible *,
+.stMain .stButton button[kind="primary"]:active *,
+.stMain button[data-testid="stBaseButton-primary"]:hover *,
+.stMain button[data-testid="stBaseButton-primary"]:focus * {
     color: #ffffff !important;
 }
-[data-testid="stMain"] .stButton button[kind="primary"]:disabled,
-[data-testid="stMain"] button[data-testid="stBaseButton-primary"]:disabled {
+.stMain .stButton button[kind="primary"]:disabled,
+.stMain button[data-testid="stBaseButton-primary"]:disabled {
     background-color: #e4e4e7 !important;
     border-color: #d4d4d8 !important;
     color: #71717a !important;
     opacity: 1 !important;
 }
-[data-testid="stMain"] .stButton button[kind="primary"]:disabled *,
-[data-testid="stMain"] button[data-testid="stBaseButton-primary"]:disabled * {
+.stMain .stButton button[kind="primary"]:disabled *,
+.stMain button[data-testid="stBaseButton-primary"]:disabled * {
     color: #71717a !important;
 }
 
-[data-testid="stMain"] .stButton button[kind="secondary"],
-[data-testid="stMain"] button[data-testid="stBaseButton-secondary"],
+.stMain .stButton button[kind="secondary"],
+.stMain button[data-testid="stBaseButton-secondary"],
 [data-testid="stFileUploaderDropzone"] button {
     background-color: #ffffff !important;
     color: #111111 !important;
@@ -1821,24 +1868,33 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] {
     font-weight: 600 !important;
     transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease !important;
 }
-[data-testid="stMain"] .stButton button[kind="secondary"] *,
-[data-testid="stMain"] button[data-testid="stBaseButton-secondary"] *,
+.stMain .stButton button[kind="secondary"] *,
+.stMain button[data-testid="stBaseButton-secondary"] *,
 [data-testid="stFileUploaderDropzone"] button * {
     color: #111111 !important;
 }
-[data-testid="stMain"] .stButton button[kind="secondary"]:hover,
-[data-testid="stMain"] .stButton button[kind="secondary"]:focus,
-[data-testid="stMain"] .stButton button[kind="secondary"]:active,
-[data-testid="stMain"] button[data-testid="stBaseButton-secondary"]:hover,
+.stMain .stButton button[kind="secondary"]:hover,
+.stMain .stButton button[kind="secondary"]:focus,
+.stMain .stButton button[kind="secondary"]:focus-visible,
+.stMain .stButton button[kind="secondary"]:active,
+.stMain button[data-testid="stBaseButton-secondary"]:hover,
+.stMain button[data-testid="stBaseButton-secondary"]:focus,
+.stMain button[data-testid="stBaseButton-secondary"]:focus-visible,
 [data-testid="stFileUploaderDropzone"] button:hover,
-[data-testid="stFileUploaderDropzone"] button:focus {
+[data-testid="stFileUploaderDropzone"] button:focus,
+[data-testid="stFileUploaderDropzone"] button:focus-visible {
     background-color: #f4f4f5 !important;
     border-color: #18181b !important;
     color: #111111 !important;
 }
-[data-testid="stMain"] .stButton button[kind="secondary"]:hover *,
-[data-testid="stMain"] .stButton button[kind="secondary"]:focus *,
-[data-testid="stFileUploaderDropzone"] button:hover * {
+.stMain .stButton button[kind="secondary"]:hover *,
+.stMain .stButton button[kind="secondary"]:focus *,
+.stMain .stButton button[kind="secondary"]:focus-visible *,
+.stMain .stButton button[kind="secondary"]:active *,
+.stMain button[data-testid="stBaseButton-secondary"]:hover *,
+.stMain button[data-testid="stBaseButton-secondary"]:focus *,
+[data-testid="stFileUploaderDropzone"] button:hover *,
+[data-testid="stFileUploaderDropzone"] button:focus * {
     color: #111111 !important;
 }
 
@@ -1901,6 +1957,7 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] {
 }
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:hover,
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:focus,
+:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:focus-visible,
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:active {
     background-color: #1f222a !important;
     color: #ffffff !important;
@@ -1908,6 +1965,7 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] {
 }
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:hover *,
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:focus *,
+:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:focus-visible *,
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="secondary"]:active * {
     color: #ffffff !important;
 }
@@ -1920,96 +1978,112 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] {
     color: #4ade80 !important;
 }
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:hover,
-:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:focus {
+:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:focus,
+:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:focus-visible {
     background-color: #1d3829 !important;
     color: #86efac !important;
     border-left: 3.5px solid #86efac !important;
 }
 :root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:hover *,
-:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:focus * {
+:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:focus *,
+:root[data-sr-theme="dark"] section[data-testid="stSidebar"] .stButton button[kind="primary"]:focus-visible * {
     color: #86efac !important;
 }
 
 /* Tombol Area Utama (Primary, Secondary & Tombol Upload) di Mode Gelap + Hover Kontras Tinggi */
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"],
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-primary"] {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"],
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"] {
     background-color: #22c55e !important;
     color: #052e16 !important;
     border: 1px solid #16a34a !important;
     font-weight: 700 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"] *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-primary"] * {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"] *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"] * {
     color: #052e16 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"]:hover,
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"]:focus,
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"]:active,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-primary"]:hover,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-primary"]:focus {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:hover,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:focus,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:focus-visible,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:active,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"]:hover,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"]:focus,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"]:focus-visible {
     background-color: #4ade80 !important;
     border-color: #86efac !important;
     color: #052e16 !important;
     box-shadow: 0 4px 16px rgba(74, 222, 128, 0.25) !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"]:hover *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"]:focus *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-primary"]:hover * {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:hover *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:focus *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:focus-visible *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:active *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"]:hover *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"]:focus * {
     color: #052e16 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"]:disabled,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-primary"]:disabled {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:disabled,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"]:disabled {
     background-color: #18181f !important;
     border-color: #2e2e38 !important;
     color: #71717a !important;
     opacity: 1 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="primary"]:disabled *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-primary"]:disabled * {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="primary"]:disabled *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-primary"]:disabled * {
     color: #71717a !important;
 }
 
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"],
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-secondary"],
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"],
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"],
 :root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button {
     background-color: #1e2028 !important;
     color: #f4f4f5 !important;
     border: 1px solid #3f3f46 !important;
     font-weight: 600 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"] *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-secondary"] *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"] *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"] *,
 :root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button * {
     color: #f4f4f5 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:hover,
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:focus,
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:active,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-secondary"]:hover,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-secondary"]:focus,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:hover,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:focus,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:focus-visible,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:active,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:hover,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:focus,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:focus-visible,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:active,
 :root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:hover,
 :root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:focus,
+:root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:focus-visible,
 :root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:active {
     background-color: #292d38 !important;
     border-color: #4ade80 !important;
     color: #4ade80 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:hover *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:focus *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:active *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-secondary"]:hover *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:hover *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:focus *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:focus-visible *,
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:active *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:hover *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:focus *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:focus-visible *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:active *,
 :root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:hover *,
-:root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:focus * {
+:root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:focus *,
+:root[data-sr-theme="dark"] [data-testid="stFileUploaderDropzone"] button:focus-visible * {
     color: #4ade80 !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:disabled,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-secondary"]:disabled {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:disabled,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:disabled {
     background-color: #141419 !important;
     border-color: #27272a !important;
     color: #52525b !important;
 }
-:root[data-sr-theme="dark"] [data-testid="stMain"] .stButton button[kind="secondary"]:disabled *,
-:root[data-sr-theme="dark"] [data-testid="stMain"] button[data-testid="stBaseButton-secondary"]:disabled * {
+:root[data-sr-theme="dark"] .stMain .stButton button[kind="secondary"]:disabled *,
+:root[data-sr-theme="dark"] .stMain button[data-testid="stBaseButton-secondary"]:disabled * {
     color: #52525b !important;
 }
 
@@ -2174,6 +2248,103 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] {
 }
 :root[data-sr-theme="dark"] label[data-testid="stWidgetLabel"] p {
     color: #e4e4e7 !important;
+}
+
+/* ============================================================================
+   GAYA CHAT 'TANYA SORTARA' (MODE TERANG & MODE GELAP)
+   ============================================================================ */
+[data-testid="stChatMessage"] {
+    border-radius: 16px !important;
+    padding: 14px 18px !important;
+    border: 1px solid #e5e5e0 !important;
+    background-color: #ffffff !important;
+    margin-bottom: 10px !important;
+}
+[data-testid="stButtonGroup"] button {
+    border-radius: 999px !important;
+    border-color: #d4d4d8 !important;
+    background-color: #ffffff !important;
+    color: #18181b !important;
+    font-weight: 500 !important;
+}
+[data-testid="stButtonGroup"] button:hover {
+    border-color: #16a34a !important;
+    background-color: #f0fdf4 !important;
+    color: #14532d !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatMessage"] {
+    background-color: #141418 !important;
+    border: 1px solid #27272a !important;
+    color: #f4f4f5 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatMessageContent"],
+:root[data-sr-theme="dark"] [data-testid="stChatMessageContent"] p,
+:root[data-sr-theme="dark"] [data-testid="stChatMessageContent"] li,
+:root[data-sr-theme="dark"] [data-testid="stChatMessageContent"] strong,
+:root[data-sr-theme="dark"] [data-testid="stChatMessageContent"] h3 {
+    color: #f4f4f5 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stBottom"],
+:root[data-sr-theme="dark"] [data-testid="stBottomBlockContainer"] {
+    background-color: #09090b !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatInput"],
+:root[data-sr-theme="dark"] [data-testid="stChatInput"] div {
+    background-color: #16171d !important;
+    border-color: #3f3f46 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatInput"]:focus-within,
+:root[data-sr-theme="dark"] [data-testid="stChatInput"] div:focus-within {
+    border-color: #4ade80 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatInputTextArea"] {
+    color: #f4f4f5 !important;
+    caret-color: #4ade80 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatInputTextArea"]::placeholder {
+    color: #a1a1aa !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatInputSubmitButton"] {
+    color: #4ade80 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stChatInputSubmitButton"]:hover {
+    background-color: #272b38 !important;
+    color: #86efac !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button {
+    background-color: #181a22 !important;
+    border-color: #3f3f46 !important;
+    color: #f4f4f5 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button * {
+    color: #f4f4f5 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button:hover,
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button:focus,
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button:focus-visible,
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button[data-hovered],
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button[data-focus-visible] {
+    background-color: #272b38 !important;
+    border-color: #4ade80 !important;
+    color: #4ade80 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button:hover *,
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button:focus *,
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button[data-hovered] *,
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button[data-focus-visible] * {
+    color: #4ade80 !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button[data-selected] {
+    background-color: #162a1f !important;
+    border-color: #4ade80 !important;
+    color: #86efac !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stButtonGroup"] button[data-selected] * {
+    color: #86efac !important;
+}
+:root[data-sr-theme="dark"] [data-testid="stCaptionContainer"],
+:root[data-sr-theme="dark"] [data-testid="stCaptionContainer"] * {
+    color: #a1a1aa !important;
 }
 
 /* ============================================================================
@@ -2393,6 +2564,16 @@ with st.sidebar:
         st.session_state["active_page"] = "categories"
         st.rerun()
 
+    if st.button(
+        "Tanya Tara",
+        key="nav_chat",
+        icon=":material/forum:",
+        type="primary" if st.session_state["active_page"] == "chat" else "secondary",
+        width="stretch",
+    ):
+        st.session_state["active_page"] = "chat"
+        st.rerun()
+
     st.html('<div class="sr-side-section">Insights</div>')
 
     if st.button(
@@ -2433,7 +2614,7 @@ with st.sidebar:
             <div class="sr-avatar">AI</div>
             <div>
                 <div class="sr-side-footer-name">Adit &amp; Irfan</div>
-                <div class="sr-side-footer-sub">Smart Waste AI · v1.0</div>
+                <div class="sr-side-footer-sub">Smart Waste AI · v1.1</div>
             </div>
         </div>
         """
@@ -2858,6 +3039,138 @@ elif current_page == "about":
         </div>
         """
     )
+
+# ==============================================================================
+# HALAMAN 5: TANYA TARA (CHAT AI FAQ — KHUSUS SAMPAH & APLIKASI SORTARA)
+# ==============================================================================
+elif current_page == "chat":
+    st.html(
+        """
+        <div class="sr-ed-hero">
+            <div class="sr-ed-pill">
+                <span class="sr-ed-dot"></span>
+                <span>Tara · Asisten Pemilahan Sampah SORTARA</span>
+            </div>
+            <div class="sr-ed-headline">
+                Ada yang bisa Tara bantu soal sampah?
+            </div>
+            <div class="sr-ed-lead">
+                Ngobrol santai bareng Tara soal 6 kategori sampah, warna tong, tips daur ulang, atau cara pakai web SORTARA.
+            </div>
+        </div>
+        """
+    )
+
+    with st.container(horizontal=True):
+        if st.button(
+            "Kembali ke halaman klasifikasi foto",
+            key="btn_back_from_chat",
+            icon=":material/arrow_back:",
+            width="content",
+        ):
+            st.session_state["active_page"] = "classify"
+            st.rerun()
+
+        if st.button(
+            "Mulai percakapan baru",
+            key="btn_clear_chat",
+            icon=":material/delete_sweep:",
+            width="content",
+        ):
+            st.session_state["chat_messages"] = []
+            st.session_state["chat_last_topic"] = None
+            st.session_state["pending_chat_prompt"] = None
+            st.rerun()
+
+    chat_suggestions: dict[str, str] = {
+        ":green[:material/recycling:] 6 kategori sampah di SORTARA": "Apa saja 6 kategori sampah yang didukung SORTARA?",
+        ":blue[:material/delete:] Panduan warna tong sampah": "Bagaimana panduan warna tong sampah di SORTARA?",
+        ":orange[:material/photo_camera:] Tips foto agar akurat": "Bagaimana cara mengambil foto agar akurat dan kenapa muncul peringatan keyakinan rendah?",
+        ":violet[:material/help:] Kotak pizza berminyak masuk mana?": "Kotak pizza berminyak masuk kategori sampah apa?",
+        ":red[:material/eco:] Lama plastik terurai": "Berapa lama sampah plastik terurai di alam dan apa dampaknya?",
+        ":material/psychology: Cara kerja & akurasi SORTARA": "Bagaimana cara kerja AI dan berapa akurasi model SORTARA?",
+    }
+
+    for msg in st.session_state["chat_messages"]:
+        role = msg.get("role", "assistant")
+        avatar = ":material/person:" if role == "user" else ":material/eco:"
+        with st.chat_message(role, avatar=avatar):
+            st.markdown(msg.get("content", ""))
+
+    prompt = st.chat_input(
+        "Tanya Tara soal sampah, warna tong, daur ulang, atau cara pakai SORTARA...",
+        key="sortara_chat_input",
+        submit_mode="disable",
+        max_chars=400,
+    )
+
+    if st.session_state.get("pending_chat_prompt") and not prompt:
+        prompt = st.session_state.pop("pending_chat_prompt")
+
+    if not st.session_state["chat_messages"]:
+        suggestions_slot = st.empty()
+        selected_chip = suggestions_slot.pills(
+            "Atau langsung pilih pertanyaan ini:",
+            list(chat_suggestions.keys()),
+            label_visibility="visible",
+            key="chat_starter_pills",
+        )
+        if selected_chip and not prompt:
+            prompt = chat_suggestions[selected_chip]
+        if prompt:
+            suggestions_slot.empty()
+
+    if prompt:
+        st.session_state["chat_messages"].append({"role": "user", "content": prompt})
+        with st.chat_message("user", avatar=":material/person:"):
+            st.markdown(prompt)
+
+        last_pred = st.session_state.get("last_prediction") if st.session_state.get("classification_done") else None
+        last_pred_cat = getattr(last_pred, "predicted_category", None) if last_pred is not None else None
+        last_pred_conf = getattr(last_pred, "confidence_score", None) if last_pred is not None else None
+
+        chatbot = get_sortara_chatbot()
+        gemini_api_key, gemini_model = _get_gemini_config()
+        reply = chatbot.answer_question(
+            prompt,
+            last_topic=st.session_state.get("chat_last_topic"),
+            last_predicted_category=last_pred_cat,
+            last_confidence=last_pred_conf,
+            chat_history=st.session_state["chat_messages"][:-1][-6:],
+            api_key=gemini_api_key,
+            gemini_model=gemini_model,
+        )
+
+        with st.chat_message("assistant", avatar=":material/eco:"):
+            st.write_stream(stream_chat_response(reply.answer))
+
+        st.session_state["chat_messages"].append(
+            {
+                "role": "assistant",
+                "content": reply.answer,
+                "topic": reply.matched_topic,
+                "is_in_scope": reply.is_in_scope,
+                "follow_ups": list(reply.follow_ups),
+            }
+        )
+        if reply.is_in_scope and reply.matched_topic in CLASS_LABELS:
+            st.session_state["chat_last_topic"] = reply.matched_topic
+
+    if st.session_state["chat_messages"]:
+        latest_msg = st.session_state["chat_messages"][-1]
+        follow_ups = latest_msg.get("follow_ups", []) if latest_msg.get("role") == "assistant" else []
+        if follow_ups:
+            st.caption("Coba tanyakan:")
+            with st.container(horizontal=True):
+                msg_count = len(st.session_state["chat_messages"])
+                for idx, fq in enumerate(follow_ups[:3]):
+                    st.button(
+                        fq,
+                        key=f"chat_followup_{msg_count}_{idx}",
+                        icon=":material/chat_bubble_outline:",
+                        width="content",
+                        on_click=lambda q=fq: st.session_state.__setitem__("pending_chat_prompt", q),
+                    )
 
 # ==============================================================================
 # HALAMAN 1 (UTAMA): KLASIFIKASI FOTO SAMPAH

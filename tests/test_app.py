@@ -96,3 +96,40 @@ def test_app_sidebar_navigation_to_categories_and_evaluation_pages():
     assert at.session_state["active_page"] == "classify"
 
 
+def test_app_tanya_sortara_chat_in_scope_and_guardrail():
+    """Menguji halaman Tanya SORTARA: navigasi, FAQ dalam konteks, penolakan di luar konteks, & reset chat."""
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+
+    # Buka halaman Tanya SORTARA melalui sidebar
+    at.button(key="nav_chat").click().run()
+    assert not at.exception
+    assert at.session_state["active_page"] == "chat"
+
+    # Ajukan pertanyaan dalam konteks sampah
+    at.chat_input(key="sortara_chat_input").set_value("Botol plastik masuk tong warna apa?").run()
+    assert not at.exception
+    assert len(at.session_state["chat_messages"]) == 2
+    first_reply = at.session_state["chat_messages"][-1]
+    assert first_reply["is_in_scope"] is True
+    assert "Kuning" in first_reply["content"]
+
+    # Ajukan pertanyaan di luar konteks SORTARA / sampah
+    at.chat_input(key="sortara_chat_input").set_value("Siapa presiden Indonesia saat ini?").run()
+    assert not at.exception
+    assert len(at.session_state["chat_messages"]) == 4
+    second_reply = at.session_state["chat_messages"][-1]
+    assert second_reply["is_in_scope"] is False
+
+    # Bersihkan riwayat percakapan
+    at.button(key="btn_clear_chat").click().run()
+    assert not at.exception
+    assert at.session_state["chat_messages"] == []
+
+    # Kembali ke halaman klasifikasi foto
+    at.button(key="btn_back_from_chat").click().run()
+    assert not at.exception
+    assert at.session_state["active_page"] == "classify"
+
+
+
