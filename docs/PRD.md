@@ -3,10 +3,10 @@
 ## Smart Waste Classification System
 
 **Dokumen:** Product Requirements Document (PRD)  
-**Versi:** 2.0 (Final Prototype & Implementation Review)  
+**Versi:** 2.1 (Live Scanning, ONNX Runtime & Tanya Tara Hybrid AI Release)  
 **Status:** Disetujui & Diimplementasikan Penuh  
 **Tim Pengembang:** Adit (Aditya Rafaul - AI/Data Engineering) & Irfan Dwiki (Web Application & UI/UX Integration)  
-**Tanggal Rilis Terakhir:** 28 Oktober 2026 (Diperbarui: 26 November 2026)  
+**Tanggal Rilis Terakhir:** 28 Oktober 2026 (Diperbarui: 14 Desember 2026)  
 
 ---
 
@@ -47,27 +47,29 @@ Aplikasi web dibangun di atas **Streamlit** dengan *Custom Component v2 (CCv2)* 
 ## 3. Cakupan Sistem & Batasan Operasional
 
 ### 3.1 Termasuk dalam Rilis (In-Scope)
+- **Live Scanning Real-Time (Fitur Unggulan):** Pelacakan benda sampah yang dipegang kamera depan dengan kotak AR bergerak (MediaPipe `ObjectDetector efficientdet_lite2` + `FaceDetector` + `HandLandmarker` yang otomatis mengabaikan manusia), potongan persegi 1:1, smoothing EMA multi-frame (`src/sortara/live_scanner.py`), serta kartu hasil instan lengkap dengan pintasan ke *Tanya Tara*.
 - **Klasifikasi Citra Objek Tunggal:** Analisis terhadap 1 objek dominan dalam bingkai foto berukuran input $224 \times 224$ piksel RGB.
-- **Dukungan 6 Kelas Sampah:** Model `sortara_model.keras` terkalibrasi pada 1.500 citra tervalidasi.
-- **Antarmuka 4 Halaman Navigasi:**
-  1. `Klasifikasi foto` (*Core Workspace Workflow*)
-  2. `Cakupan 6 kategori & tong` (Katalog visual 6 kategori + ilustrasi tong berwarna SVG dinamis)
-  3. `Confusion Matrix & Evaluasi` (Visualisasi evaluasi model pada 225 citra uji independen)
-  4. `Tentang & Spesifikasi Model` (Penjelasan arsitektur AI, dataset, dan cara kerja sistem yang mudah dipahami)
-- **Fitur UI/UX Khusus:**
+- **Dukungan 6 Kelas Sampah:** Model `sortara_model.keras` & akselerasi **ONNX Runtime** (`sortara_model.onnx`, ~6,16 ms per prediksi *2-view TTA*) terkalibrasi pada **4.197 citra** tervalidasi.
+- **Antarmuka 6 Halaman Navigasi:**
+  1. `Live Scanning` (*Real-Time Front Camera Waste Scanner* — menu teratas *Workspace*)
+  2. `Klasifikasi foto` (*Core 3-Option Workspace Workflow*: Buka Kamera, Unggah File, Gambar Tester)
+  3. `Cakupan 6 kategori & tong` (Katalog visual 6 kategori + ilustrasi tong berwarna SVG dinamis)
+  4. `Tanya Tara` (Asisten AI FAQ & pemilahan sampah berbasis hybrid Gemini API + TF-IDF lokal dengan guardrail ketat)
+  5. `Confusion Matrix & Evaluasi` (Visualisasi evaluasi model pada **630 citra uji independen**)
+  6. `Tentang & Spesifikasi Model` (Penjelasan arsitektur AI, dataset, dan cara kerja sistem yang mudah dipahami)
+- **Fitur UI/UX Khusus & Performa:**
   - *Theme Toggle (Dark/Light Mode)* di sebelah logo SORTARA dengan animasi *Expanding Circle Transition*.
   - *Auto Scroll-to-Top* instan setiap berpindah antarhalaman.
-  - Penyesuaian kontras tinggi pada seluruh tombol dan *selectbox* di mode gelap.
+  - Penyesuaian kontras tinggi pada seluruh tombol, *pills*, chat input, dan *selectbox* di mode gelap.
   - Kompatibilitas tampilan multi-device (*responsive breakpoint* 1024px, 768px, 480px).
+  - *Lazy Loading* modul berat (`~0,6 detik` *cold render* awal) & caching SVG/laporan evaluasi.
 - **Guardrail Keamanan & Kualitas:**
-  - Penolakan format tidak valid / korup.
+  - Penolakan format tidak valid / korup dan isolasi konteks chatbot *Tanya Tara* (`[OUT_OF_SCOPE]` & word-boundary domain guard).
   - Ambang keyakinan dinamis (default 60%) yang meminta pengguna memotret ulang jika foto buram atau ragu (*Low Confidence Guardrail*).
 
 ### 3.2 Di Luar Cakupan (Out-of-Scope)
-- Deteksi banyak objek (*multi-object bounding box detection*) dalam satu frame foto.
-- Segmentasi semantik / per-piksel (*instance segmentation*).
 - Pemilahan mekanis / aktuator pembuang fisik.
-- Penyimpanan riwayat foto di server (menjaga privasi penuh pengguna; foto diproses *in-memory*).
+- Penyimpanan riwayat foto maupun video *stream* pengguna di server (seluruh pemrosesan berlangsung *in-memory* tanpa menyimpan ke disk).
 - Fitur ekspor/unduh laporan (*downloadable report feature #6* ditiadakan atas arahan perancangan).
 
 ---
@@ -91,41 +93,43 @@ Aplikasi web dibangun di atas **Streamlit** dengan *Custom Component v2 (CCv2)* 
 | **FR-13** | Dark / Light Mode | Tombol switch tema di samping logo SORTARA dengan animasi lingkaran membesar (*Expanding Circle*) yang mulus. | Terpenuhi |
 | **FR-14** | Auto Scroll-to-Top | Otomatis menggulirkan viewport ke paling atas setiap pengguna berganti halaman. | Terpenuhi |
 | **FR-15** | Ambang Keyakinan | Slider pengaturan ambang keyakinan minimum (30% - 90%) pada sidebar. | Terpenuhi |
+| **FR-16** | Live Scanning | Kamera depan otomatis dengan pelacakan AR bergerak anti-manusia (MediaPipe `ObjectDetector` + `FaceDetector` + `HandLandmarker`), crop persegi 1:1, smoothing EMA, dan hasil langsung di bawah kamera. | Terpenuhi |
+| **FR-17** | Tanya Tara AI FAQ | Asisten chatbot persona santai (Gemini API + fallback TF-IDF lokal) dengan guardrail konteks ketat seputar sampah & fitur SORTARA termasuk *Live Scanning*. | Terpenuhi |
 
 ---
 
 ## 5. Arsitektur Teknis & Spesifikasi AI
 
-### 5.1 Arsitektur Model AI (MobileNetV2 Transfer Learning)
-- **Backbone Ekstraktor Fitur:** MobileNetV2 pretrained pada ImageNet (bobot awal beku pada fase 1).
+### 5.1 Arsitektur Model AI (MobileNetV2 Transfer Learning + ONNX Runtime)
+- **Backbone Ekstraktor Fitur:** MobileNetV2 pretrained pada ImageNet.
 - **Ukuran Input Tensor:** $(1, 224, 224, 3)$ dengan normalisasi rentang $[-1.0, 1.0]$.
 - **Classification Head Terkustomisasi:**
   - `GlobalAveragePooling2D()`
-  - `BatchNormalization()`
   - `Dropout(0.30)`
-  - `Dense(128, activation='relu')`
-  - `Dropout(0.20)`
+  - `Dense(192, activation='swish')`
+  - `BatchNormalization()`
+  - `Dropout(0.25)`
   - `Dense(6, activation='softmax')`
-- **Strategi Pelatihan Dua Tahap:**
-  - *Tahap 1 (Feature Extraction):* 6 Epoch, Adam Optimizer ($lr = 1\times 10^{-3}$), base model dibekukan.
-  - *Tahap 2 (Fine-Tuning):* 4 Epoch, Adam Optimizer ($lr = 1\times 10^{-4}$), 25 layer teratas MobileNetV2 dibuka.
-- **Fungsi Loss & Callback:** Categorical Crossentropy, `EarlyStopping(patience=3, restore_best_weights=True)`, `ReduceLROnPlateau(factor=0.2, patience=2)`.
+- **Strategi Pelatihan & Akselerasi:**
+  - *Tahap 1 (Feature Extraction):* hingga 6 Epoch, Adam ($lr = 1\times 10^{-3}$), base model dibekukan, augmentasi kondisi webcam.
+  - *Tahap 2 (Fine-Tuning & Low-LR Polish):* hingga 12 Epoch ($lr = 8\times 10^{-5}$, top 55 layer) dilanjutkan *low-LR polish* ($lr = 2.5\times 10^{-5}$, top 75 layer, seluruh layer `BatchNormalization` dibekukan), *label smoothing* `0.05`.
+  - *Runtime Produksi:* Model diekspor ke `models/sortara_model.onnx` (paritas $1.97\times 10^{-6}$) dan dijalankan dengan **ONNX Runtime + batched 2-view Test-Time Augmentation** (`~6,16 ms` per prediksi CPU).
 
 ### 5.2 Ringkasan Dataset & Evaluasi Uji Nyata
-Total dataset terdiri atas **1.500 citra** (seimbang 250 citra per kelas) dengan pembagian terstratifikasi ($seed = 42$):
-- **Training Set (70%):** 1.050 citra
-- **Validation Set (15%):** 225 citra
-- **Test Set Terpisah (15%):** 225 citra (tidak pernah digunakan saat pelatihan)
+Total dataset terdiri atas **4.197 citra valid bebas duplikat** (`700` per kelas kecuali `Residu` `697`) dengan pembagian terstratifikasi ($seed = 42$):
+- **Training Set (70%):** 2.937 citra
+- **Validation Set (15%):** 630 citra (Validation Accuracy **95,71%**)
+- **Test Set Terpisah (15%):** 630 citra (`105` per kelas, tidak pernah digunakan saat pelatihan)
 
-#### Hasil Evaluasi pada Test Set (225 Citra Independen)
-- **Overall Test Accuracy:** **92.44%** (208 dari 225 sampel diprediksi tepat)
+#### Hasil Evaluasi pada Test Set (630 Citra Independen, 2-View TTA)
+- **Overall Test Accuracy:** **94,44%** (`595` dari `630` sampel diprediksi tepat)
 - **Metrik Per-Kelas:**
-  - **Kaca:** Precision $100.0\%$, Recall $72.97\%$, F1-Score $84.38\%$
-  - **Kertas:** Precision $97.30\%$, Recall $97.30\%$, F1-Score $97.30\%$
-  - **Logam:** Precision $83.72\%$, Recall $94.74\%$, F1-Score $88.89\%$
-  - **Organik:** Precision $95.00\%$, Recall $100.0\%$, F1-Score $97.44\%$
-  - **Plastik:** Precision $85.71\%$, Recall $94.74\%$, F1-Score $90.00\%$
-  - **Residu:** Precision $97.22\%$, Recall $94.59\%$, F1-Score $95.89\%$
+  - **Kaca:** Precision $91,18\%$, Recall $88,57\%$, F1-Score $89,86\%$
+  - **Kertas:** Precision $97,98\%$, Recall $92,38\%$, F1-Score $95,10\%$
+  - **Logam:** Precision $88,70\%$, Recall $97,14\%$, F1-Score $92,73\%$
+  - **Organik:** Precision $97,22\%$, Recall $100,0\%$, F1-Score $98,59\%$
+  - **Plastik:** Precision $93,14\%$, Recall $90,48\%$, F1-Score $91,79\%$
+  - **Residu:** Precision $99,04\%$, Recall $98,10\%$, F1-Score $98,56\%$
 
 ---
 
@@ -158,10 +162,10 @@ Total dataset terdiri atas **1.500 citra** (seimbang 250 citra per kelas) dengan
 ### Menyalakan Server
 Buka terminal pada direktori proyek (`d:\Antigravity\Sorta Project`), lalu jalankan:
 ```powershell
-.\.venv\Scripts\streamlit run streamlit_app.py --server.port 8501
+.\.venv\Scripts\streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port 8501
 ```
 - Akses Lokal: `http://localhost:8501`
-- Akses Ponsel (Wi-Fi sama): `http://<IP-Komputer>:8501` (misal: `http://192.168.100.84:8501`)
+- Akses Ponsel (Wi-Fi sama): `http://<IP-Komputer>:8501` (untuk fitur *Live Scanning* kamera video di HP diperlukan HTTPS/origin aman pada browser)
 
 ### Mematikan Server
 - **Melalui Terminal Aktif:** Tekan `Ctrl + C`, lalu ketik `Y` dan tekan `Enter`.

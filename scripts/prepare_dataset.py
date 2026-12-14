@@ -16,7 +16,7 @@ from PIL import Image
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TARGET_DATASET_DIR = PROJECT_ROOT / "data" / "dataset_raw"
-TARGET_IMAGES_PER_CLASS = 250
+TARGET_IMAGES_PER_CLASS = 700
 RANDOM_SEED = 42
 
 # Pemetaan nama folder sumber Kaggle -> 6 Kategori Baku SORTARA
@@ -58,23 +58,24 @@ def prepare_sortara_dataset(max_per_class: int = TARGET_IMAGES_PER_CLASS) -> dic
     downloaded_root = Path(kagglehub.dataset_download("mostafaabla/garbage-classification"))
     print(f"Dataset berhasil diunduh di: {downloaded_root}")
 
-    candidates_by_class: dict[str, list[Path]] = {
-        "Kaca": [],
-        "Kertas": [],
-        "Logam": [],
-        "Organik": [],
-        "Plastik": [],
-        "Residu": [],
+    candidates_by_class_folder: dict[str, dict[str, list[Path]]] = {
+        "Kaca": {},
+        "Kertas": {},
+        "Logam": {},
+        "Organik": {},
+        "Plastik": {},
+        "Residu": {},
     }
 
-    for folder in downloaded_root.rglob("*"):
+    for folder in sorted(downloaded_root.rglob("*")):
         if folder.is_dir():
             folder_key = folder.name.lower().strip()
             if folder_key in FOLDER_TO_SORTARA_CLASS:
                 target_cls = FOLDER_TO_SORTARA_CLASS[folder_key]
-                for img_file in folder.iterdir():
+                bucket = candidates_by_class_folder[target_cls].setdefault(folder_key, [])
+                for img_file in sorted(folder.iterdir()):
                     if img_file.is_file() and img_file.suffix.lower() in (".jpg", ".jpeg", ".png"):
-                        candidates_by_class[target_cls].append(img_file)
+                        bucket.append(img_file)
 
     rng = random.Random(RANDOM_SEED)
     if TARGET_DATASET_DIR.exists():
@@ -83,13 +84,26 @@ def prepare_sortara_dataset(max_per_class: int = TARGET_IMAGES_PER_CLASS) -> dic
     summary_counts: dict[str, int] = {}
     seen_hashes: set[str] = set()
 
-    for cls_name, file_list in candidates_by_class.items():
+    for cls_name, folder_map in candidates_by_class_folder.items():
         cls_out_dir = TARGET_DATASET_DIR / cls_name
         cls_out_dir.mkdir(parents=True, exist_ok=True)
 
-        rng.shuffle(file_list)
+        # Stratified round-robin antar sub-folder (mis. white/green/brown glass atau paper/cardboard)
+        queues: list[list[Path]] = []
+        for sub_name in sorted(folder_map.keys()):
+            sub_files = list(folder_map[sub_name])
+            rng.shuffle(sub_files)
+            queues.append(sub_files)
+
+        interleaved_files: list[Path] = []
+        max_len = max((len(q) for q in queues), default=0)
+        for i in range(max_len):
+            for q in queues:
+                if i < len(q):
+                    interleaved_files.append(q[i])
+
         copied = 0
-        for src_path in file_list:
+        for src_path in interleaved_files:
             if copied >= max_per_class:
                 break
             if not is_valid_rgb_image(src_path):

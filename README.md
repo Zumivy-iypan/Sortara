@@ -9,11 +9,12 @@ Aplikasi web klasifikasi sampah cerdas berbasis *Computer Vision* & *Deep Learni
 
 [![Live Website](https://img.shields.io/badge/🌐_Live_Website-sortara.web.id-10B981?style=for-the-badge&logo=googlechrome&logoColor=white)](https://sortara.web.id)
 <br>
-[![Version](https://img.shields.io/badge/Version-v1.1.0-111111)](https://github.com/Zumivy-iypan/Sortara/releases/tag/v1.1.0)
+[![Version](https://img.shields.io/badge/Version-v1.2.0-111111)](https://github.com/Zumivy-iypan/Sortara/releases/tag/v1.2.0)
 [![Python Version](https://img.shields.io/badge/Python-3.12%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-6ms_Inference-005CED?logo=onnx&logoColor=white)](https://onnxruntime.ai/)
 [![TensorFlow](https://img.shields.io/badge/TensorFlow-2.16%2B-FF6F00?logo=tensorflow&logoColor=white)](https://tensorflow.org/)
-[![Tests](https://img.shields.io/badge/Tests-60%20Passed-brightgreen?logo=pytest&logoColor=white)](https://pytest.org/)
+[![Tests](https://img.shields.io/badge/Tests-68%20Passed-brightgreen?logo=pytest&logoColor=white)](https://pytest.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > 🚀 **Aplikasi telah resmi go-live dan dapat diakses publik secara online di: [https://sortara.web.id](https://sortara.web.id)**
@@ -37,20 +38,22 @@ Aplikasi SORTARA telah aktif di cloud server dan siap digunakan oleh publik:
 
 ## 📌 Fitur Utama
 
-- **Klasifikasi Sampah 6 Kategori Baku:**
-  Mengenali sampah kategori **Kaca**, **Kertas**, **Logam**, **Organik**, **Plastik**, dan **Residu** menggunakan model transfer learning MobileNetV2 dengan akurasi tinggi.
-- **Dua Metode Input Fleksibel:**
-  Mendukung pengambilan gambar langsung via **Kamera Web/HP** atau **Unggah File Foto** (JPG, JPEG, PNG).
+- **Live Scanning Real-Time (Fitur Unggulan):**
+  Kamera depan otomatis aktif dengan pelacakan AR bergerak berbasis MediaPipe (`ObjectDetector efficientdet_lite2` + `FaceDetector` + `HandLandmarker`) yang otomatis mengabaikan wajah/objek manusia, memotong objek secara persegi 1:1, dan menampilkan kategori, warna tong, keyakinan (%), serta penjelasan singkat secara langsung di bawah kamera.
+- **Klasifikasi Sampah 6 Kategori Baku (`94,44%` Test Accuracy):**
+  Mengenali sampah kategori **Kaca**, **Kertas**, **Logam**, **Organik**, **Plastik**, dan **Residu** menggunakan model transfer learning **MobileNetV2** (`4.197` foto tervalidasi) dengan akselerasi **ONNX Runtime + 2-view TTA (~6 ms/frame)** dan *lazy loading* startup (~0,6 detik).
+- **Tiga Metode Input Foto Fleksibel:**
+  Mendukung pengambilan gambar langsung via **Kamera Web/HP**, **Unggah File Foto** (JPG, JPEG, PNG ≤ 10 MB), maupun **Gambar Tester** instan dari Test Set.
 - **Validasi & Integritas File Ketat:**
   Proteksi otomatis terhadap ukuran file (maksimal 10 MB) dan verifikasi integritas biner gambar sebelum diproses oleh model.
 - **Rekomendasi Pemilahan & Edukasi Lingkungan:**
   Menyajikan panduan tempat sampah bersandi warna, estimasi waktu terurai di alam, serta dampak ekologis dari material sampah.
 - **Dashboard Evaluasi Model Interaktif:**
-  Halaman metrik komprehensif yang menampilkan *Confusion Matrix*, *Classification Report* (Precision, Recall, F1-Score), kurva *Training History*, dan distribusi dataset.
+  Halaman metrik komprehensif yang menampilkan *Confusion Matrix*, *Classification Report* (Precision, Recall, F1-Score), kurva *Training History*, dan distribusi dataset (`630` foto uji).
 - **Asisten AI "Tanya Tara" (Chatbot FAQ):**
-  Chatbot terfokus domain sampah & aplikasi SORTARA dengan dukungan hybrid Gemini API + fallback mesin FAQ TF-IDF lokal beserta guardrail ketat di luar topik.
+  Chatbot terfokus domain sampah & seluruh fitur SORTARA (termasuk *Live Scanning*) dengan dukungan hybrid Gemini API + fallback mesin FAQ TF-IDF lokal beserta guardrail ketat di luar topik.
 - **Antarmuka Adaptif & Tema Gelap/Terang:**
-  Toggle Dark/Light mode dengan kontras tinggi dan responsif desktop maupun mobile.
+  Toggle Dark/Light mode animasi *Expanding Circle* dengan kontras tinggi dan responsif desktop maupun mobile.
 - **Production-Ready & Secure:**
   Dilengkapi konfigurasi reverse proxy Nginx, proteksi CSRF, rate limiting anti-DDoS, dan template deployment systemd.
 
@@ -71,16 +74,22 @@ Sorta Project/
 ├── docs/                    # Dokumentasi teknis, PRD, dan laporan evaluasi
 │   ├── EVALUATION_REPORT.md
 │   └── PRD.md
-├── models/                  # Bobot model terlatih (.keras) & pemetaan label
+├── models/                  # Bobot model terlatih (.keras & .onnx) & pemetaan label
+│   ├── evaluation_report.json
 │   ├── labels.json
-│   └── sortara_model.keras
+│   ├── sortara_model.keras
+│   └── sortara_model.onnx
 ├── notebooks/               # Eksperimen & pelatihan model MobileNetV2
-├── scripts/                 # Skrip utilitas dataset & evaluasi offline
+├── scripts/                 # Skrip dataset, training, ekspor ONNX & branding
+│   ├── export_fast_model.py
+│   ├── prepare_dataset.py
+│   └── train_and_evaluate.py
 ├── src/sortara/             # Package modul inti (Clean Architecture)
 │   ├── chatbot.py           # Mesin chatbot AI "Tanya Tara" & guardrail FAQ
 │   ├── config.py            # Konfigurasi konstanta & aturan pemilahan
 │   ├── evaluation.py        # Modul evaluasi metrik model
-│   ├── predictor.py         # Pipeline inferensi klasifikasi
+│   ├── live_scanner.py      # Penstabil EMA multi-frame & session Live Scanning
+│   ├── predictor.py         # Pipeline inferensi ONNX Runtime 2-view TTA & fallback Keras
 │   ├── preprocessor.py      # Normalisasi & pra-pemrosesan citra
 │   ├── recommender.py       # Engine pembuat rekomendasi & edukasi
 │   └── validator.py         # Validator integritas file unggahan
@@ -144,14 +153,17 @@ streamlit run streamlit_app.py
 ```
 Aplikasi akan otomatis terbuka di browser pada alamat `http://localhost:8501`.
 
+Untuk pengujian dari HP di jaringan Wi-Fi yang sama, tambahkan flag `--server.address 0.0.0.0` (fitur *Live Scanning* kamera video memerlukan HTTPS/origin aman pada browser HP).
+
 ---
 
 ## 🧪 Hasil Evaluasi Model
 
-Model MobileNetV2 dilatih dengan fine-tuning pada dataset klasifikasi sampah 6 kelas:
-- **Macro F1-Score:** > 85%
+Model MobileNetV2 dilatih dengan *Transfer Learning & Fine-Tuning* pada **4.197 citra** (`700`/kelas, `697` Residu) dan dievaluasi dengan 2-view TTA pada **630 foto Test Set** terpisah:
+- **Overall Test Accuracy:** **94,44%** (`595 / 630` tepat) | **Validation Accuracy:** **95,71%**
+- **Runtime Inferensi:** **ONNX Runtime** (~`6,16 ms` per prediksi 2-view TTA)
 - **Threshold Keyakinan Baku:** 0.60 (prediksi di bawah nilai ini akan menyarankan pengambilan foto ulang yang lebih jelas).
-- Rincian metrik per kelas dan confusion matrix dapat dilihat di tab **"Evaluasi Model"** pada aplikasi atau di [EVALUATION_REPORT.md](docs/EVALUATION_REPORT.md).
+- Rincian metrik per kelas dan confusion matrix dapat dilihat di tab **"Confusion Matrix & Evaluasi"** pada aplikasi atau di [EVALUATION_REPORT.md](docs/EVALUATION_REPORT.md).
 
 ---
 

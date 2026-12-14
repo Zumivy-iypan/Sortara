@@ -132,4 +132,20 @@ def test_app_tanya_sortara_chat_in_scope_and_guardrail():
     assert at.session_state["active_page"] == "classify"
 
 
+def test_app_live_scanning_navigation_and_back_button():
+    """Menguji navigasi sidebar Live Scanning (paling atas) dan tombol kembali ke klasifikasi foto."""
+    at = AppTest.from_file(APP_PATH, default_timeout=25).run()
+    assert not at.exception
+
+    # Buka halaman Live Scanning melalui tombol teratas di sidebar
+    at.button(key="nav_live_scan").click().run()
+    assert not at.exception
+    assert at.session_state["active_page"] == "live_scan"
+
+    # Kembali ke halaman klasifikasi foto
+    at.button(key="btn_back_from_live_scan").click().run()
+    assert not at.exception
+    assert at.session_state["active_page"] == "classify"
+
+
 

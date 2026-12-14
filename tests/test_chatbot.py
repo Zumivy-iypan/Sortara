@@ -261,3 +261,20 @@ def test_chatbot_gemini_api_in_scope_and_out_of_scope_with_mock(monkeypatch: pyt
     assert fallback.source != "gemini_api"
     assert "Kuning" in fallback.answer
 
+
+def test_chatbot_explains_live_scanning_feature(bot: SortaraChatbot):
+    resp = bot.answer_question("jelasin aku soal fitur live scanning")
+    assert resp.is_in_scope is True
+    assert resp.matched_topic == "Live Scanning"
+    assert "Live Scanning" in resp.answer
+    assert "kamera depan" in resp.answer.lower()
+    assert "tidak menggunakan kamera real-time" not in resp.answer.lower()
+
+
+def test_chatbot_system_prompt_includes_live_scanning_and_latest_metrics(bot: SortaraChatbot):
+    prompt = bot._build_sortara_system_prompt()
+    assert "Live Scanning" in prompt
+    assert "ONNX" in prompt
+    assert "6 menu sidebar" in prompt
+    assert "94,44%" in prompt
+

@@ -12,6 +12,8 @@ def test_predictor_loads_real_keras_mobilenetv2_model_when_available():
         return
     predictor = WastePredictor(model_path=DEFAULT_MODEL_PATH, strict_model_loading=True)
     assert predictor.model_mode == "keras_mobilenetv2"
+    if DEFAULT_MODEL_PATH.with_suffix(".onnx").exists():
+        assert predictor.inference_backend == "onnxruntime"
 
     img = Image.new("RGB", (224, 224), color=(120, 180, 90))
     res = predictor.predict(img)

@@ -7,8 +7,8 @@ from collections.abc import Iterator
 from html import escape
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
-import pandas as pd
 import streamlit as st
 from PIL import Image
 
@@ -17,7 +17,6 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from sortara.chatbot import SortaraChatbot  # noqa: E402
 from sortara.config import (  # noqa: E402
     APP_DESCRIPTION,
     APP_NAME,
@@ -31,6 +30,7 @@ from sortara.config import (  # noqa: E402
     LOCAL_RULE_DISCLAIMER,
     MAX_FILE_SIZE_MB,
 )
+from sortara.live_scanner import LiveScanSession, LiveScanSnapshot  # noqa: E402
 from sortara.predictor import PredictionResult, WastePredictor  # noqa: E402
 from sortara.recommender import build_recommendation  # noqa: E402
 from sortara.validator import ValidationResult, validate_uploaded_image  # noqa: E402
@@ -47,7 +47,7 @@ st.set_page_config(
 
 # Inisialisasi state sesi secara terpusat
 if "active_page" not in st.session_state:
-    st.session_state["active_page"] = "classify"  # "classify" | "categories" | "chat" | "evaluation" | "about"
+    st.session_state["active_page"] = "classify"  # "live_scan" | "classify" | "categories" | "chat" | "evaluation" | "about"
 if "classification_done" not in st.session_state:
     st.session_state["classification_done"] = False
 if "last_prediction" not in st.session_state:
@@ -64,6 +64,10 @@ if "chat_last_topic" not in st.session_state:
     st.session_state["chat_last_topic"] = None
 if "pending_chat_prompt" not in st.session_state:
     st.session_state["pending_chat_prompt"] = None
+if "live_scan_session" not in st.session_state:
+    st.session_state["live_scan_session"] = LiveScanSession()
+if "live_scan_snapshot" not in st.session_state:
+    st.session_state["live_scan_snapshot"] = None
 
 
 
@@ -78,8 +82,10 @@ def get_waste_predictor(model_path_str: str, labels_path_str: str) -> WastePredi
 
 
 @st.cache_resource(max_entries=1)
-def get_sortara_chatbot() -> SortaraChatbot:
-    """Memuat mesin FAQ Tanya SORTARA sekali dalam cache resource Streamlit."""
+def get_sortara_chatbot() -> Any:
+    """Memuat mesin FAQ Tanya Tara sekali secara lazy dalam cache resource Streamlit."""
+    from sortara.chatbot import SortaraChatbot
+
     return SortaraChatbot()
 
 
@@ -135,10 +141,10 @@ def image_to_data_uri(img: Image.Image) -> str:
     return f"data:image/jpeg;base64,{b64}"
 
 
-def file_image_to_data_uri(path: Path) -> str:
-    """Membaca file PNG/JPG/SVG dari disk dan mengubahnya ke base64 data URI."""
-    if not path.exists():
-        return ""
+@st.cache_data(max_entries=16)
+def _read_file_data_uri_cached(path_str: str, mtime_ns: int) -> str:
+    """Membaca file PNG/JPG/SVG dari disk sekali per mtime untuk efisiensi render."""
+    path = Path(path_str)
     suffix = path.suffix.lower()
     if suffix == ".svg":
         mime = "image/svg+xml"
@@ -148,6 +154,13 @@ def file_image_to_data_uri(path: Path) -> str:
         mime = "image/jpeg"
     b64 = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:{mime};base64,{b64}"
+
+
+def file_image_to_data_uri(path: Path) -> str:
+    """Membaca file PNG/JPG/SVG dari disk dan mengubahnya ke base64 data URI."""
+    if not path.exists():
+        return ""
+    return _read_file_data_uri_cached(str(path), path.stat().st_mtime_ns)
 
 
 @st.cache_data(max_entries=1)
@@ -160,7 +173,7 @@ def get_sortara_logo_uri() -> str:
     return ""
 
 
-
+@st.cache_data(max_entries=16)
 def make_colored_bin_svg_uri(bin_color_guide: str, category_name: str) -> str:
     """Membuat ilustrasi SVG tong sampah berwarna (Hijau/Kuning/Biru/Abu-abu) sebagai data URI."""
     guide_lower = bin_color_guide.lower()
@@ -222,6 +235,7 @@ def make_colored_bin_svg_uri(bin_color_guide: str, category_name: str) -> str:
     return f"data:image/svg+xml;base64,{b64}"
 
 
+@st.cache_data(max_entries=16)
 def make_spec_icon_svg_uri(symbol_type: str, accent_color: str = "#16a34a") -> str:
     """Membuat ilustrasi SVG minimalis bergaya editorial untuk kartu spesifikasi model & sistem."""
     if symbol_type == "layers":
@@ -938,6 +952,1214 @@ _SMART_CAMERA = st.components.v2.component(
 
 
 
+_LIVE_SCANNER = st.components.v2.component(
+    "sortara_live_scanner",
+    html="""
+    <div id="ls-root" class="ls-wrap">
+      <div id="ls-stage" class="ls-stage">
+        <video id="ls-video" autoplay playsinline muted class="ls-video"></video>
+        <canvas id="ls-overlay" class="ls-overlay"></canvas>
+
+        <div class="ls-hud-top">
+          <div id="ls-status-pill" class="ls-status-pill">
+            <span id="ls-status-dot" class="ls-dot"></span>
+            <span id="ls-status-text">Menyalakan kamera depan...</span>
+          </div>
+          <select id="ls-device-select" class="ls-select" style="display:none;" aria-label="Pilih Kamera"></select>
+        </div>
+
+        <div id="ls-perm-overlay" class="ls-perm-overlay" style="display:none;">
+          <div class="ls-perm-card">
+            <div class="ls-perm-title">Izin Kamera Diperlukan</div>
+            <div id="ls-perm-msg" class="ls-perm-msg">
+              Izinkan akses kamera depan browser Anda agar SORTARA dapat memindai sampah secara langsung.
+            </div>
+            <button id="ls-retry-btn" type="button" class="ls-retry-btn">Aktifkan Kamera Depan</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    """,
+    css="""
+    .ls-wrap {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+      width: 100%;
+    }
+    .ls-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      max-height: 520px;
+      min-height: 280px;
+      background: #09090b;
+      border-radius: 18px;
+      overflow: hidden;
+      border: 1.5px solid #27272a;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.16);
+    }
+    .ls-wrap[data-theme="dark"] .ls-stage {
+      border-color: #3f3f46;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.48);
+    }
+    .ls-video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      transform: scaleX(-1);
+      display: block;
+      background: #09090b;
+    }
+    .ls-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      display: block;
+    }
+    .ls-hud-top {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      pointer-events: none;
+      z-index: 4;
+      flex-wrap: wrap;
+    }
+    .ls-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(9, 9, 11, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #f4f4f5;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+    .ls-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #eab308;
+      display: inline-block;
+      transition: background 0.25s ease;
+    }
+    .ls-dot.active {
+      background: #22c55e;
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+    }
+    .ls-dot.err {
+      background: #ef4444;
+    }
+    .ls-select {
+      pointer-events: auto;
+      background: rgba(9, 9, 11, 0.78);
+      color: #f4f4f5;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 10px;
+      padding: 6px 10px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      max-width: 220px;
+      cursor: pointer;
+    }
+    .ls-perm-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(9, 9, 11, 0.86);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 6;
+    }
+    .ls-perm-card {
+      max-width: 420px;
+      text-align: center;
+      background: #141418;
+      border: 1px solid #2e2e36;
+      border-radius: 16px;
+      padding: 24px 22px;
+      color: #f4f4f5;
+    }
+    .ls-perm-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .ls-perm-msg {
+      font-size: 0.85rem;
+      color: #a1a1aa;
+      line-height: 1.5;
+      margin-bottom: 16px;
+    }
+    .ls-retry-btn {
+      background: #22c55e;
+      color: #052e16;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 20px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .ls-retry-btn:hover {
+      opacity: 0.92;
+    }
+    @media (max-width: 640px) {
+      .ls-stage {
+        aspect-ratio: 4 / 5;
+        min-height: 320px;
+      }
+      .ls-hud-top {
+        top: 10px;
+        left: 10px;
+        right: 10px;
+      }
+      .ls-status-pill {
+        font-size: 0.72rem;
+        padding: 5px 10px;
+      }
+    }
+    """,
+    js="""
+    const LS_INSTANCES = new WeakMap();
+
+    export default function (component) {
+      const { parentElement, data, setTriggerValue } = component;
+      const root = parentElement.querySelector("#ls-root");
+      if (!root) return;
+
+      const existing = LS_INSTANCES.get(parentElement);
+      if (existing) {
+        existing.latestResult = (data && data.result) || null;
+        if (existing.latestResult && typeof existing.latestResult.ack_seq === "number") {
+          if (existing.latestResult.ack_seq >= existing.sentSeq) {
+            existing.inflight = false;
+          }
+        }
+        existing.syncTheme();
+        return existing.cleanup;
+      }
+
+      const video = parentElement.querySelector("#ls-video");
+      const overlay = parentElement.querySelector("#ls-overlay");
+      const statusDot = parentElement.querySelector("#ls-status-dot");
+      const statusText = parentElement.querySelector("#ls-status-text");
+      const devSelect = parentElement.querySelector("#ls-device-select");
+      const permOverlay = parentElement.querySelector("#ls-perm-overlay");
+      const permMsg = parentElement.querySelector("#ls-perm-msg");
+      const retryBtn = parentElement.querySelector("#ls-retry-btn");
+
+      const ctx = overlay.getContext("2d");
+      const cropCanvas = document.createElement("canvas");
+      cropCanvas.width = 224;
+      cropCanvas.height = 224;
+      const cropCtx = cropCanvas.getContext("2d", { willReadFrequently: false });
+
+      const salCanvas = document.createElement("canvas");
+      const SAL_W = 64;
+      const SAL_H = 48;
+      salCanvas.width = SAL_W;
+      salCanvas.height = SAL_H;
+      const salCtx = salCanvas.getContext("2d", { willReadFrequently: true });
+
+      const objCanvas = document.createElement("canvas");
+      const PATCH = 48;
+      objCanvas.width = PATCH;
+      objCanvas.height = PATCH;
+      const objCtx = objCanvas.getContext("2d", { willReadFrequently: true });
+
+      const BLOCKED_NON_WASTE_LABELS = new Set([
+        "person", "chair", "couch", "bed", "dining table", "tv", "laptop",
+        "refrigerator", "oven", "microwave", "sink", "toilet", "potted plant",
+        "car", "bus", "truck", "motorcycle", "bicycle", "bench",
+        "traffic light", "fire hydrant", "stop sign",
+        "dog", "cat", "bird", "horse", "sheep", "cow", "tie"
+      ]);
+
+      const state = {
+        destroyed: false,
+        stream: null,
+        rafId: null,
+        detector: null,
+        faceDetector: null,
+        handLandmarker: null,
+        mpState: "loading", // "loading" | "ready" | "fallback"
+        lastDetectAt: 0,
+        lastSentAt: 0,
+        sentSeq: 0,
+        inflight: false,
+        lastSentHasObject: false,
+        latestResult: (data && data.result) || null,
+        humanVisible: false,
+        hitStreak: 0,
+        missStreak: 0,
+        lockedBox: null,    // {x, y, w, h, mode} confirmed via multi-frame hysteresis
+        rawTargetBox: null, // {x, y, w, h, mode}
+        smoothBox: null,    // {x, y, w, h} smoothed in native video pixels
+        bgModel: null,      // Float32Array for offline saliency fallback
+        maskBuf: new Uint8Array(SAL_W * SAL_H),
+        visitedBuf: new Uint8Array(SAL_W * SAL_H),
+        bfsQueue: new Int32Array(SAL_W * SAL_H),
+        patchPalmMask: new Uint8Array(PATCH * PATCH),
+        patchObjMask: new Uint8Array(PATCH * PATCH),
+        patchLum: new Uint8Array(PATCH * PATCH),
+        patchVisited: new Uint8Array(PATCH * PATCH),
+        patchQueue: new Int32Array(PATCH * PATCH),
+        syncTheme() {
+          const t = document.documentElement.getAttribute("data-sr-theme") || "light";
+          root.setAttribute("data-theme", t);
+        },
+        cleanup: null,
+      };
+      LS_INSTANCES.set(parentElement, state);
+
+      state.syncTheme();
+      const onThemeChange = () => state.syncTheme();
+      window.addEventListener("sortara-theme-change", onThemeChange);
+
+      function setStatus(text, kind) {
+        if (statusText) statusText.textContent = text;
+        if (statusDot) {
+          statusDot.className = kind ? ("ls-dot " + kind) : "ls-dot";
+        }
+      }
+
+      function stopStream() {
+        if (state.stream) {
+          state.stream.getTracks().forEach((tr) => tr.stop());
+          state.stream = null;
+        }
+      }
+
+      async function createDetectorWithFallback(ctor, fileset, optsBase) {
+        try {
+          return await ctor.createFromOptions(fileset, {
+            ...optsBase,
+            baseOptions: { ...optsBase.baseOptions, delegate: "GPU" },
+          });
+        } catch (gpuErr) {
+          return await ctor.createFromOptions(fileset, {
+            ...optsBase,
+            baseOptions: { ...optsBase.baseOptions, delegate: "CPU" },
+          });
+        }
+      }
+
+      async function loadMediaPipeDetector() {
+        try {
+          const mod = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+          if (state.destroyed) return;
+          const fileset = await mod.FilesetResolver.forVisionTasks(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+          );
+          if (state.destroyed) return;
+
+          const objModelUrl =
+            "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite";
+          const faceModelUrl =
+            "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
+          const handModelUrl =
+            "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+          const [objDet, faceDet, handDet] = await Promise.all([
+            createDetectorWithFallback(mod.ObjectDetector, fileset, {
+              baseOptions: { modelAssetPath: objModelUrl },
+              runningMode: "VIDEO",
+              scoreThreshold: 0.25,
+              maxResults: 8,
+            }),
+            createDetectorWithFallback(mod.FaceDetector, fileset, {
+              baseOptions: { modelAssetPath: faceModelUrl },
+              runningMode: "VIDEO",
+              minDetectionConfidence: 0.45,
+            }).catch(() => null),
+            createDetectorWithFallback(mod.HandLandmarker, fileset, {
+              baseOptions: { modelAssetPath: handModelUrl },
+              runningMode: "VIDEO",
+              numHands: 2,
+              minHandDetectionConfidence: 0.45,
+              minHandPresenceConfidence: 0.45,
+              minTrackingConfidence: 0.45,
+            }).catch(() => null),
+          ]);
+
+          if (state.destroyed) {
+            if (objDet) try { objDet.close(); } catch (e) {}
+            if (faceDet) try { faceDet.close(); } catch (e) {}
+            if (handDet) try { handDet.close(); } catch (e) {}
+            return;
+          }
+          state.detector = objDet;
+          state.faceDetector = faceDet;
+          state.handLandmarker = handDet;
+          state.mpState = "ready";
+        } catch (err) {
+          state.mpState = "fallback";
+        }
+      }
+
+      function getFaceExclusionZones(now, vw, vh) {
+        const zones = [];
+        if (!state.faceDetector) return zones;
+        try {
+          const faceRes = state.faceDetector.detectForVideo(video, now);
+          const faces = (faceRes && faceRes.detections) || [];
+          for (const f of faces) {
+            const bb = f.boundingBox;
+            if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+            // Zona eksklusi rapat sebatas wajah + rambut agar objek di samping wajah tetap terdeteksi
+            const exX = Math.max(0, bb.originX - bb.width * 0.12);
+            const exY = Math.max(0, bb.originY - bb.height * 0.25);
+            const exW = Math.min(vw - exX, bb.width * 1.24);
+            const exH = Math.min(vh - exY, bb.height * 1.38);
+            zones.push({ x: exX, y: exY, w: exW, h: exH });
+          }
+        } catch (e) {}
+        return zones;
+      }
+
+      function overlapsHumanZone(bx, by, bw, bh, zones, ratioLimit = 0.45) {
+        if (!zones || zones.length === 0) return false;
+        const cx = bx + bw * 0.5;
+        const cy = by + bh * 0.5;
+        const area = Math.max(1, bw * bh);
+        for (const z of zones) {
+          if (cx >= z.x && cx <= z.x + z.w && cy >= z.y && cy <= z.y + z.h) {
+            return true;
+          }
+          const ix1 = Math.max(bx, z.x);
+          const iy1 = Math.max(by, z.y);
+          const ix2 = Math.min(bx + bw, z.x + z.w);
+          const iy2 = Math.min(by + bh, z.y + z.h);
+          if (ix2 > ix1 && iy2 > iy1) {
+            const interArea = (ix2 - ix1) * (iy2 - iy1);
+            if (interArea / area > ratioLimit) return true;
+          }
+        }
+        return false;
+      }
+
+      function detectWithSaliency(now, vw, vh) {
+        // Fallback offline ketat: hanya berjalan jika MediaPipe gagal dimuat, dibatasi zona tengah
+        const faceZones = getFaceExclusionZones(now, vw, vh);
+        state.humanVisible = faceZones.length > 0;
+
+        salCtx.drawImage(video, 0, 0, SAL_W, SAL_H);
+        const frame = salCtx.getImageData(0, 0, SAL_W, SAL_H).data;
+        const n = SAL_W * SAL_H;
+
+        if (!state.bgModel) {
+          state.bgModel = new Float32Array(n * 3);
+          for (let i = 0; i < n; i++) {
+            state.bgModel[i * 3] = frame[i * 4];
+            state.bgModel[i * 3 + 1] = frame[i * 4 + 1];
+            state.bgModel[i * 3 + 2] = frame[i * 4 + 2];
+          }
+          return null;
+        }
+
+        const bg = state.bgModel;
+        const mask = state.maskBuf;
+        let fgCount = 0;
+        const xMinBound = Math.floor(SAL_W * 0.18);
+        const xMaxBound = Math.ceil(SAL_W * 0.82);
+        const yMinBound = Math.floor(SAL_H * 0.15);
+        const yMaxBound = Math.ceil(SAL_H * 0.85);
+
+        for (let y = 0; y < SAL_H; y++) {
+          for (let x = 0; x < SAL_W; x++) {
+            const idx = y * SAL_W + x;
+            const p4 = idx * 4;
+            const p3 = idx * 3;
+            const r = frame[p4];
+            const g = frame[p4 + 1];
+            const b = frame[p4 + 2];
+
+            if (x < xMinBound || x >= xMaxBound || y < yMinBound || y >= yMaxBound) {
+              mask[idx] = 0;
+              bg[p3] += (r - bg[p3]) * 0.08;
+              bg[p3 + 1] += (g - bg[p3 + 1]) * 0.08;
+              bg[p3 + 2] += (b - bg[p3 + 2]) * 0.08;
+              continue;
+            }
+
+            const diff = Math.abs(r - bg[p3]) + Math.abs(g - bg[p3 + 1]) + Math.abs(b - bg[p3 + 2]);
+            if (diff > 105) {
+              mask[idx] = 1;
+              fgCount++;
+              bg[p3] += (r - bg[p3]) * 0.004;
+              bg[p3 + 1] += (g - bg[p3 + 1]) * 0.004;
+              bg[p3 + 2] += (b - bg[p3 + 2]) * 0.004;
+            } else {
+              mask[idx] = 0;
+              bg[p3] += (r - bg[p3]) * 0.05;
+              bg[p3 + 1] += (g - bg[p3 + 1]) * 0.05;
+              bg[p3 + 2] += (b - bg[p3 + 2]) * 0.05;
+            }
+          }
+        }
+
+        if (fgCount > n * 0.65) {
+          for (let i = 0; i < n; i++) {
+            bg[i * 3] += (frame[i * 4] - bg[i * 3]) * 0.4;
+            bg[i * 3 + 1] += (frame[i * 4 + 1] - bg[i * 3 + 1]) * 0.4;
+            bg[i * 3 + 2] += (frame[i * 4 + 2] - bg[i * 3 + 2]) * 0.4;
+          }
+          return null;
+        }
+        if (fgCount < 32) return null;
+
+        const visited = state.visitedBuf;
+        visited.fill(0);
+        const queue = state.bfsQueue;
+        let bestComp = null;
+
+        for (let i = 0; i < n; i++) {
+          if (mask[i] !== 1 || visited[i]) continue;
+          let head = 0;
+          let tail = 0;
+          queue[tail++] = i;
+          visited[i] = 1;
+          let count = 0;
+          let minX = SAL_W, minY = SAL_H, maxX = 0, maxY = 0;
+
+          while (head < tail) {
+            const cur = queue[head++];
+            const cx = cur % SAL_W;
+            const cy = (cur / SAL_W) | 0;
+            count++;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+
+            if (cx + 1 < SAL_W && mask[cur + 1] === 1 && !visited[cur + 1]) {
+              visited[cur + 1] = 1;
+              queue[tail++] = cur + 1;
+            }
+            if (cx - 1 >= 0 && mask[cur - 1] === 1 && !visited[cur - 1]) {
+              visited[cur - 1] = 1;
+              queue[tail++] = cur - 1;
+            }
+            if (cy + 1 < SAL_H && mask[cur + SAL_W] === 1 && !visited[cur + SAL_W]) {
+              visited[cur + SAL_W] = 1;
+              queue[tail++] = cur + SAL_W;
+            }
+            if (cy - 1 >= 0 && mask[cur - SAL_W] === 1 && !visited[cur - SAL_W]) {
+              visited[cur - SAL_W] = 1;
+              queue[tail++] = cur - SAL_W;
+            }
+          }
+
+          if (count >= 28 && (!bestComp || count > bestComp.count)) {
+            bestComp = { count, minX, minY, maxX, maxY };
+          }
+        }
+
+        if (!bestComp) return null;
+        const pad = 1;
+        const bx = Math.max(0, ((bestComp.minX - pad) / SAL_W) * vw);
+        const by = Math.max(0, ((bestComp.minY - pad) / SAL_H) * vh);
+        const bw = Math.min(vw - bx, ((bestComp.maxX - bestComp.minX + 1 + pad * 2) / SAL_W) * vw);
+        const bh = Math.min(vh - by, ((bestComp.maxY - bestComp.minY + 1 + pad * 2) / SAL_H) * vh);
+        const areaRatio = (bw * bh) / (vw * vh);
+        if (areaRatio < 0.02 || areaRatio > 0.72) return null;
+        if (overlapsHumanZone(bx, by, bw, bh, faceZones)) return null;
+
+        return { x: bx, y: by, w: bw, h: bh, mode: "saliency" };
+      }
+
+      function detectHandHeldObject(now, vw, vh, faceZones) {
+        if (!state.handLandmarker) return null;
+        try {
+          const handRes = state.handLandmarker.detectForVideo(video, now);
+          const hands = (handRes && handRes.landmarks) || [];
+          if (hands.length === 0) return null;
+
+          const frameArea = vw * vh;
+          let bestBox = null;
+          let bestDist = 999;
+
+          const palmJointIndices = [0, 1, 2, 5, 9, 13, 14, 17, 18, 19, 20];
+          const gripTipIndices = [4, 8, 12];
+
+          for (const lmList of hands) {
+            if (!lmList || lmList.length < 21) continue;
+
+            // Pusat telapak tangan (rata-rata sendi 0, 5, 9, 13, 17)
+            let pSumX = 0, pSumY = 0;
+            for (const idx of [0, 5, 9, 13, 17]) {
+              pSumX += lmList[idx].x * vw;
+              pSumY += lmList[idx].y * vh;
+            }
+            const palmCx = pSumX / 5;
+            const palmCy = pSumY / 5;
+
+            // Abaikan bila telapak berada di area wajah (gestur menyentuh wajah)
+            let palmOnFace = false;
+            for (const z of faceZones) {
+              if (palmCx >= z.x && palmCx <= z.x + z.w && palmCy >= z.y && palmCy <= z.y + z.h) {
+                palmOnFace = true;
+                break;
+              }
+            }
+            if (palmOnFace) continue;
+
+            const wristX = lmList[0].x * vw;
+            const wristY = lmList[0].y * vh;
+            const midMcpX = lmList[9].x * vw;
+            const midMcpY = lmList[9].y * vh;
+            const handScale = Math.max(28, Math.hypot(midMcpX - wristX, midMcpY - wristY));
+
+            // Titik jepitan ujung jari (ibu jari #4, telunjuk #8, jari tengah #12)
+            let gSumX = 0, gSumY = 0;
+            for (const idx of gripTipIndices) {
+              gSumX += lmList[idx].x * vw;
+              gSumY += lmList[idx].y * vh;
+            }
+            const gripX = gSumX / gripTipIndices.length;
+            const gripY = gSumY / gripTipIndices.length;
+
+            // Arah benda menjulur keluar dari telapak lewat ujung jari ke tengah frame
+            const vx = gripX - palmCx;
+            const vy = gripY - palmCy;
+            const vlen = Math.hypot(vx, vy) || 1;
+            const ux = vx / vlen;
+            const uy = vy / vlen;
+            const inwardX = gripX >= vw * 0.5 ? -1 : 1;
+
+            const searchCx = gripX + ux * (0.45 * handScale) + inwardX * (0.42 * handScale);
+            const searchCy = gripY + uy * (0.28 * handScale);
+            const winW = Math.max(vw * 0.18, Math.min(vw * 0.50, handScale * 2.8));
+            const winH = Math.max(vh * 0.14, Math.min(vh * 0.42, handScale * 1.9));
+
+            const sx0 = Math.max(0, searchCx - winW * 0.5);
+            const sy0 = Math.max(0, searchCy - winH * 0.5);
+            const sx1 = Math.min(vw, searchCx + winW * 0.5);
+            // Kunci batas bawah agar lengan/pergelangan di bawah telapak tidak ikut masuk
+            const maxBottom = Math.max(gripY + handScale * 0.65, palmCy + handScale * 0.20);
+            const sy1 = Math.min(vh, searchCy + winH * 0.5, maxBottom);
+
+            const sw = sx1 - sx0;
+            const sh = sy1 - sy0;
+            if (sw < 32 || sh < 32) continue;
+
+            objCtx.drawImage(video, sx0, sy0, sw, sh, 0, 0, PATCH, PATCH);
+            const patchData = objCtx.getImageData(0, 0, PATCH, PATCH).data;
+            const nPatch = PATCH * PATCH;
+
+            // Buat masker eksklusi telapak & pergelangan tangan di patch 48x48
+            const palmMask = state.patchPalmMask;
+            palmMask.fill(0);
+            const scaleX = PATCH / sw;
+            const scaleY = PATCH / sh;
+            const palmRadX = Math.max(3, 0.24 * handScale * scaleX);
+            const palmRadY = Math.max(3, 0.24 * handScale * scaleY);
+            const keepRadX = Math.max(2, 0.16 * handScale * scaleX);
+            const keepRadY = Math.max(2, 0.16 * handScale * scaleY);
+
+            for (const jIdx of palmJointIndices) {
+              const jx = (lmList[jIdx].x * vw - sx0) * scaleX;
+              const jy = (lmList[jIdx].y * vh - sy0) * scaleY;
+              const xStart = Math.max(0, Math.floor(jx - palmRadX));
+              const xEnd = Math.min(PATCH - 1, Math.ceil(jx + palmRadX));
+              const yStart = Math.max(0, Math.floor(jy - palmRadY));
+              const yEnd = Math.min(PATCH - 1, Math.ceil(jy + palmRadY));
+              for (let py = yStart; py <= yEnd; py++) {
+                const dy = (py - jy) / palmRadY;
+                for (let px = xStart; px <= xEnd; px++) {
+                  const dx = (px - jx) / palmRadX;
+                  if (dx * dx + dy * dy <= 1.0) {
+                    palmMask[py * PATCH + px] = 1;
+                  }
+                }
+              }
+            }
+            // Pertahankan zona kontak langsung ujung jari agar tepi sampah tidak terhapus
+            for (const tIdx of gripTipIndices) {
+              const tx = (lmList[tIdx].x * vw - sx0) * scaleX;
+              const ty = (lmList[tIdx].y * vh - sy0) * scaleY;
+              const xStart = Math.max(0, Math.floor(tx - keepRadX));
+              const xEnd = Math.min(PATCH - 1, Math.ceil(tx + keepRadX));
+              const yStart = Math.max(0, Math.floor(ty - keepRadY));
+              const yEnd = Math.min(PATCH - 1, Math.ceil(ty + keepRadY));
+              for (let py = yStart; py <= yEnd; py++) {
+                const dy = (py - ty) / keepRadY;
+                for (let px = xStart; px <= xEnd; px++) {
+                  const dx = (px - tx) / keepRadX;
+                  if (dx * dx + dy * dy <= 1.0) {
+                    palmMask[py * PATCH + px] = 0;
+                  }
+                }
+              }
+            }
+
+            // Estimasi warna latar lokal dari tepi 2-piksel patch (mengabaikan piksel tangan)
+            let bgR = 0, bgG = 0, bgB = 0, bgCnt = 0;
+            let allR = 0, allG = 0, allB = 0, allCnt = 0;
+            const lum = state.patchLum;
+            for (let py = 0; py < PATCH; py++) {
+              for (let px = 0; px < PATCH; px++) {
+                const idx = py * PATCH + px;
+                const p4 = idx * 4;
+                const r = patchData[p4];
+                const g = patchData[p4 + 1];
+                const b = patchData[p4 + 2];
+                lum[idx] = (r * 77 + g * 150 + b * 29) >> 8;
+
+                if (px < 2 || px >= PATCH - 2 || py < 2 || py >= PATCH - 2) {
+                  allR += r; allG += g; allB += b; allCnt++;
+                  if (palmMask[idx] === 0) {
+                    bgR += r; bgG += g; bgB += b; bgCnt++;
+                  }
+                }
+              }
+            }
+            if (bgCnt > 0) {
+              bgR /= bgCnt; bgG /= bgCnt; bgB /= bgCnt;
+            } else if (allCnt > 0) {
+              bgR = allR / allCnt; bgG = allG / allCnt; bgB = allB / allCnt;
+            }
+
+            // Segmentasi benda berdasarkan gradien tepi lokal & kontras terhadap latar lokal
+            const objMask = state.patchObjMask;
+            objMask.fill(0);
+            for (let py = 1; py < PATCH - 1; py++) {
+              for (let px = 1; px < PATCH - 1; px++) {
+                const idx = py * PATCH + px;
+                if (palmMask[idx] === 1) continue;
+                const p4 = idx * 4;
+                const grad =
+                  Math.abs(lum[idx + 1] - lum[idx - 1]) +
+                  Math.abs(lum[idx + PATCH] - lum[idx - PATCH]);
+                const bgDiff =
+                  Math.abs(patchData[p4] - bgR) +
+                  Math.abs(patchData[p4 + 1] - bgG) +
+                  Math.abs(patchData[p4 + 2] - bgB);
+                if (grad > 38 || bgDiff > 68) {
+                  objMask[idx] = 1;
+                }
+              }
+            }
+
+            // BFS komponen terhubung yang paling dekat dengan titik jepitan jari
+            const gx = Math.max(0, Math.min(PATCH - 1, (gripX - sx0) * scaleX));
+            const gy = Math.max(0, Math.min(PATCH - 1, (gripY - sy0) * scaleY));
+            const visited = state.patchVisited;
+            visited.fill(0);
+            const queue = state.patchQueue;
+            let bestComp = null;
+            let bestCompScore = -1;
+
+            for (let i = 0; i < nPatch; i++) {
+              if (objMask[i] !== 1 || visited[i]) continue;
+              let head = 0, tail = 0;
+              queue[tail++] = i;
+              visited[i] = 1;
+              let count = 0;
+              let sumX = 0, sumY = 0;
+              let minX = PATCH, minY = PATCH, maxX = 0, maxY = 0;
+
+              while (head < tail) {
+                const cur = queue[head++];
+                const cx = cur % PATCH;
+                const cy = (cur / PATCH) | 0;
+                count++;
+                sumX += cx;
+                sumY += cy;
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+
+                if (cx + 1 < PATCH && objMask[cur + 1] === 1 && !visited[cur + 1]) {
+                  visited[cur + 1] = 1;
+                  queue[tail++] = cur + 1;
+                }
+                if (cx - 1 >= 0 && objMask[cur - 1] === 1 && !visited[cur - 1]) {
+                  visited[cur - 1] = 1;
+                  queue[tail++] = cur - 1;
+                }
+                if (cy + 1 < PATCH && objMask[cur + PATCH] === 1 && !visited[cur + PATCH]) {
+                  visited[cur + PATCH] = 1;
+                  queue[tail++] = cur + PATCH;
+                }
+                if (cy - 1 >= 0 && objMask[cur - PATCH] === 1 && !visited[cur - PATCH]) {
+                  visited[cur - PATCH] = 1;
+                  queue[tail++] = cur - PATCH;
+                }
+              }
+
+              if (count < 28) continue;
+              const centX = sumX / count;
+              const centY = sumY / count;
+              const distToGrip = Math.hypot(centX - gx, centY - gy);
+              if (distToGrip > 0.62 * PATCH) continue;
+
+              const score = count / (1.0 + distToGrip * 0.22);
+              if (score > bestCompScore) {
+                bestCompScore = score;
+                bestComp = { minX, minY, maxX, maxY };
+              }
+            }
+
+            if (!bestComp) continue;
+            const rawW = ((bestComp.maxX - bestComp.minX + 1) / PATCH) * sw;
+            const rawH = ((bestComp.maxY - bestComp.minY + 1) / PATCH) * sh;
+            const padX = rawW * 0.06;
+            const padY = rawH * 0.06;
+            const bx = Math.max(0, sx0 + (bestComp.minX / PATCH) * sw - padX);
+            const by = Math.max(0, sy0 + (bestComp.minY / PATCH) * sh - padY);
+            const bw = Math.min(vw - bx, rawW + padX * 2);
+            const bh = Math.min(vh - by, rawH + padY * 2);
+
+            if (bw <= 20 || bh <= 20) continue;
+            const areaRatio = (bw * bh) / frameArea;
+            if (areaRatio < 0.015 || areaRatio > 0.45) continue;
+            if (overlapsHumanZone(bx, by, bw, bh, faceZones, 0.70)) continue;
+
+            const boxCx = (bx + bw * 0.5) / vw;
+            const boxCy = (by + bh * 0.5) / vh;
+            const dist = Math.hypot(boxCx - 0.5, boxCy - 0.5);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestBox = { x: bx, y: by, w: bw, h: bh, mode: "hand_held" };
+            }
+          }
+          return bestBox;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function detectBestObject(now, vw, vh) {
+        if (state.mpState === "loading") {
+          state.humanVisible = false;
+          return null;
+        }
+
+        if (state.mpState === "fallback") {
+          return detectWithSaliency(now, vw, vh);
+        }
+
+        const faceZones = getFaceExclusionZones(now, vw, vh);
+        let sawHuman = faceZones.length > 0;
+        let candidate = null;
+
+        if (state.detector && state.mpState === "ready") {
+          try {
+            const res = state.detector.detectForVideo(video, now);
+            const detections = (res && res.detections) || [];
+            let bestScore = -1;
+            const frameArea = vw * vh;
+
+            for (const det of detections) {
+              const cats = det.categories || [];
+              if (cats.length === 0) continue;
+              const topCat = cats[0];
+              const name = (topCat.categoryName || "").toLowerCase();
+              if (name === "person") {
+                sawHuman = true;
+                continue;
+              }
+              if (BLOCKED_NON_WASTE_LABELS.has(name)) {
+                continue;
+              }
+
+              const bb = det.boundingBox;
+              if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+
+              const bx = Math.max(0, bb.originX);
+              const by = Math.max(0, bb.originY);
+              const bw = Math.min(vw - bx, bb.width);
+              const bh = Math.min(vh - by, bb.height);
+              const areaRatio = (bw * bh) / frameArea;
+              if (areaRatio < 0.02 || areaRatio > 0.72) continue;
+              if (overlapsHumanZone(bx, by, bw, bh, faceZones, 0.45)) {
+                sawHuman = true;
+                continue;
+              }
+
+              const cx = (bx + bw * 0.5) / vw;
+              const cy = (by + bh * 0.5) / vh;
+              const dist = Math.hypot(cx - 0.5, cy - 0.5);
+              const rank = (topCat.score || 0.3) * (1.0 - 0.32 * dist);
+
+              if (rank > bestScore) {
+                bestScore = rank;
+                candidate = { x: bx, y: by, w: bw, h: bh, mode: "mediapipe" };
+              }
+            }
+          } catch (e) {
+            // Keep smooth hysteresis if detector throws on a single frame
+          }
+        }
+
+        // Prioritas 2: Jika ObjectDetector belum mengenali kemasan/sachet non-COCO, lacak objek yang sedang dipegang tangan
+        if (!candidate && state.mpState === "ready") {
+          candidate = detectHandHeldObject(now, vw, vh, faceZones);
+        }
+
+        state.humanVisible = sawHuman;
+        return candidate;
+      }
+
+      function drawRoundedRect(c, x, y, w, h, r) {
+        const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+        c.beginPath();
+        c.moveTo(x + rad, y);
+        c.lineTo(x + w - rad, y);
+        c.quadraticCurveTo(x + w, y, x + w, y + rad);
+        c.lineTo(x + w, y + h - rad);
+        c.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+        c.lineTo(x + rad, y + h);
+        c.quadraticCurveTo(x, y + h, x, y + h - rad);
+        c.lineTo(x, y + rad);
+        c.quadraticCurveTo(x, y, x + rad, y);
+        c.closePath();
+      }
+
+      function drawARBox(c, x, y, w, h, colorHex, labelText) {
+        const corner = Math.max(16, Math.min(34, Math.min(w, h) * 0.22));
+
+        // Subtle translucent tint
+        c.save();
+        c.fillStyle = colorHex + "18";
+        drawRoundedRect(c, x, y, w, h, 10);
+        c.fill();
+
+        // Thin full frame guide
+        c.strokeStyle = colorHex + "66";
+        c.lineWidth = 1.5;
+        c.stroke();
+
+        // Crisp AR corner brackets
+        c.strokeStyle = colorHex;
+        c.lineWidth = 4;
+        c.lineCap = "round";
+        c.lineJoin = "round";
+
+        c.beginPath();
+        // Top-left
+        c.moveTo(x, y + corner);
+        c.lineTo(x, y);
+        c.lineTo(x + corner, y);
+        // Top-right
+        c.moveTo(x + w - corner, y);
+        c.lineTo(x + w, y);
+        c.lineTo(x + w, y + corner);
+        // Bottom-right
+        c.moveTo(x + w, y + h - corner);
+        c.lineTo(x + w, y + h);
+        c.lineTo(x + w - corner, y + h);
+        // Bottom-left
+        c.moveTo(x + corner, y + h);
+        c.lineTo(x, y + h);
+        c.lineTo(x, y + h - corner);
+        c.stroke();
+
+        // Floating pill badge above/inside top of bounding box (un-mirrored!)
+        if (labelText) {
+          c.font = "700 13.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
+          const metrics = c.measureText(labelText);
+          const padX = 12;
+          const pillW = Math.ceil(metrics.width + padX * 2);
+          const pillH = 28;
+          const pillX = Math.max(8, Math.min(overlay.width - pillW - 8, x));
+          const pillY = y >= pillH + 10 ? y - pillH - 8 : y + 8;
+
+          drawRoundedRect(c, pillX, pillY, pillW, pillH, 9);
+          c.fillStyle = "rgba(9, 9, 11, 0.86)";
+          c.fill();
+          c.strokeStyle = colorHex;
+          c.lineWidth = 1.5;
+          c.stroke();
+
+          c.fillStyle = "#ffffff";
+          c.textBaseline = "middle";
+          c.fillText(labelText, pillX + padX, pillY + pillH / 2);
+        }
+        c.restore();
+      }
+
+      function drawIdleReticle(c, cw, ch) {
+        const rw = Math.min(cw * 0.42, 230);
+        const rh = Math.min(ch * 0.46, 210);
+        const rx = (cw - rw) / 2;
+        const ry = (ch - rh) / 2;
+
+        c.save();
+        c.setLineDash([8, 8]);
+        c.strokeStyle = "rgba(255, 255, 255, 0.34)";
+        c.lineWidth = 1.6;
+        drawRoundedRect(c, rx, ry, rw, rh, 16);
+        c.stroke();
+        c.setLineDash([]);
+
+        c.font = "600 13px Inter, -apple-system, BlinkMacSystemFont, sans-serif";
+        const msg = "Arahkan satu benda sampah ke depan kamera";
+        const tw = c.measureText(msg).width;
+        const bx = (cw - tw - 24) / 2;
+        const by = ry + rh + 14;
+        if (by + 28 < ch) {
+          drawRoundedRect(c, bx, by, tw + 24, 28, 14);
+          c.fillStyle = "rgba(9, 9, 11, 0.72)";
+          c.fill();
+          c.fillStyle = "#e4e4e7";
+          c.textBaseline = "middle";
+          c.fillText(msg, bx + 12, by + 14);
+        }
+        c.restore();
+      }
+
+      function sendCropToPython(box, vw, vh) {
+        if (!box) {
+          if (state.lastSentHasObject || (state.latestResult && state.latestResult.has_object)) {
+            state.sentSeq += 1;
+            state.lastSentAt = performance.now();
+            state.lastSentHasObject = false;
+            setTriggerValue("scan_frame", {
+              seq: state.sentSeq,
+              jpeg: "",
+              has_object: false,
+              tracker_mode: "searching",
+            });
+          }
+          return;
+        }
+
+        const cx = box.x + box.w * 0.5;
+        const cy = box.y + box.h * 0.5;
+        const side = Math.max(
+          24,
+          Math.min(Math.min(vw, vh), Math.max(box.w, box.h) * 1.18)
+        );
+        if (side < 16) return;
+        const sx = Math.max(0, Math.min(vw - side, cx - side * 0.5));
+        const sy = Math.max(0, Math.min(vh - side, cy - side * 0.5));
+
+        cropCtx.drawImage(video, sx, sy, side, side, 0, 0, 224, 224);
+        const dataUrl = cropCanvas.toDataURL("image/jpeg", 0.82);
+
+        state.sentSeq += 1;
+        state.inflight = true;
+        state.lastSentAt = performance.now();
+        state.lastSentHasObject = true;
+        setTriggerValue("scan_frame", {
+          seq: state.sentSeq,
+          jpeg: dataUrl,
+          has_object: true,
+          tracker_mode: state.rawTargetBox ? state.rawTargetBox.mode : "mediapipe",
+        });
+      }
+
+      function tick(now) {
+        if (state.destroyed) return;
+        state.rafId = requestAnimationFrame(tick);
+
+        const cw = overlay.clientWidth;
+        const ch = overlay.clientHeight;
+        if (!cw || !ch) return;
+        if (overlay.width !== cw || overlay.height !== ch) {
+          overlay.width = cw;
+          overlay.height = ch;
+        }
+        ctx.clearRect(0, 0, cw, ch);
+
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (!vw || !vh || video.readyState < 2) return;
+
+        if (now - state.lastDetectAt >= 85) {
+          state.lastDetectAt = now;
+          const hit = detectBestObject(now, vw, vh);
+          state.rawTargetBox = hit;
+
+          if (hit) {
+            state.hitStreak += 1;
+            state.missStreak = 0;
+            if (state.hitStreak >= 2) {
+              state.lockedBox = hit;
+              if (!state.smoothBox) {
+                state.smoothBox = { x: hit.x, y: hit.y, w: hit.w, h: hit.h };
+              } else {
+                const k = 0.26;
+                state.smoothBox.x += (hit.x - state.smoothBox.x) * k;
+                state.smoothBox.y += (hit.y - state.smoothBox.y) * k;
+                state.smoothBox.w += (hit.w - state.smoothBox.w) * k;
+                state.smoothBox.h += (hit.h - state.smoothBox.h) * k;
+              }
+            }
+          } else {
+            state.hitStreak = 0;
+            state.missStreak += 1;
+            if (state.missStreak >= 4) {
+              state.lockedBox = null;
+              state.smoothBox = null;
+            }
+          }
+        }
+
+        // Send ROI crop to SORTARA ONNX classifier every ~350ms
+        const canSend = !state.inflight || (now - state.lastSentAt > 2600);
+        if (canSend && now - state.lastSentAt >= 350) {
+          sendCropToPython(state.lockedBox ? state.smoothBox : null, vw, vh);
+        }
+
+        // Map video box onto mirrored display overlay cleanly
+        if (state.lockedBox && state.smoothBox) {
+          const scale = Math.min(cw / vw, ch / vh);
+          const drawW = vw * scale;
+          const drawH = vh * scale;
+          const offX = (cw - drawW) / 2;
+          const offY = (ch - drawH) / 2;
+
+          const dispX = offX + drawW - ((state.smoothBox.x + state.smoothBox.w) * scale);
+          const dispY = offY + (state.smoothBox.y * scale);
+          const dispW = state.smoothBox.w * scale;
+          const dispH = state.smoothBox.h * scale;
+
+          const res = state.latestResult;
+          let boxColor = "#22c55e";
+          let labelText = "Menganalisis...";
+          if (res && res.has_object && res.is_confident && res.category) {
+            boxColor = res.bin_hex || "#22c55e";
+            labelText = res.category + " · " + Math.round(res.confidence_pct) + "%";
+            setStatus("Terdeteksi: " + res.category + " (" + Math.round(res.confidence_pct) + "%)", "active");
+          } else {
+            setStatus("Memindai objek sampah...", "active");
+          }
+          drawARBox(ctx, dispX, dispY, dispW, dispH, boxColor, labelText);
+        } else {
+          if (state.mpState === "loading") {
+            setStatus("Menyiapkan pelacak objek AI...", "");
+          } else if (state.humanVisible) {
+            setStatus("Objek manusia diabaikan · Arahkan benda sampah ke kamera", "active");
+          } else {
+            setStatus("Live aktif · Menunggu objek sampah", "active");
+          }
+          drawIdleReticle(ctx, cw, ch);
+        }
+      }
+
+      async function startCamera(deviceId) {
+        stopStream();
+        if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setStatus("Kamera membutuhkan konteks aman", "err");
+          permOverlay.style.display = "flex";
+          permMsg.textContent = "Akses live camera browser membutuhkan HTTPS atau localhost agar kamera depan dapat menyala otomatis.";
+          return;
+        }
+
+        try {
+          const constraints = deviceId
+            ? { video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }
+            : { video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (state.destroyed) {
+            stream.getTracks().forEach((tr) => tr.stop());
+            return;
+          }
+          state.stream = stream;
+          video.srcObject = stream;
+          permOverlay.style.display = "none";
+          await video.play().catch(() => {});
+          setStatus("Kamera depan aktif · Memindai...", "active");
+
+          // Skip OBS / virtual cameras automatically & show dropdown if multiple physical webcams exist
+          if (!deviceId && navigator.mediaDevices.enumerateDevices) {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const cams = devices.filter((d) => d.kind === "videoinput");
+            if (cams.length > 0) {
+              devSelect.innerHTML = "";
+              let preferredId = cams[0].deviceId;
+              cams.forEach((cam, idx) => {
+                const opt = document.createElement("option");
+                opt.value = cam.deviceId;
+                const label = cam.label || ("Kamera " + (idx + 1));
+                opt.textContent = label;
+                devSelect.appendChild(opt);
+                const low = label.toLowerCase();
+                if (!low.includes("obs") && !low.includes("virtual") && !low.includes("vtube")) {
+                  if (low.includes("front") || low.includes("integrated") || low.includes("usb") || low.includes("webcam")) {
+                    preferredId = cam.deviceId;
+                  }
+                }
+              });
+              devSelect.value = preferredId;
+              devSelect.style.display = cams.length > 1 ? "inline-block" : "none";
+
+              const curTrack = stream.getVideoTracks()[0];
+              const curLabel = (curTrack && curTrack.label ? curTrack.label : "").toLowerCase();
+              if ((curLabel.includes("obs") || curLabel.includes("virtual") || curLabel.includes("vtube")) && cams.length > 1) {
+                devSelect.value = preferredId;
+                await startCamera(preferredId);
+                return;
+              }
+            }
+          }
+        } catch (err) {
+          setStatus("Izin kamera belum aktif", "err");
+          permOverlay.style.display = "flex";
+          permMsg.textContent = "Pastikan izin akses kamera telah diaktifkan pada browser Anda, lalu tekan tombol di bawah.";
+        }
+      }
+
+      devSelect.onchange = () => {
+        state.bgModel = null;
+        startCamera(devSelect.value);
+      };
+
+      retryBtn.onclick = () => {
+        state.bgModel = null;
+        startCamera(null);
+      };
+
+      loadMediaPipeDetector();
+      startCamera(null);
+      state.rafId = requestAnimationFrame(tick);
+
+      state.cleanup = () => {
+        state.destroyed = true;
+        if (state.rafId !== null) {
+          cancelAnimationFrame(state.rafId);
+          state.rafId = null;
+        }
+        stopStream();
+        if (state.detector) {
+          try { state.detector.close(); } catch (e) {}
+          state.detector = null;
+        }
+        if (state.faceDetector) {
+          try { state.faceDetector.close(); } catch (e) {}
+          state.faceDetector = null;
+        }
+        if (state.handLandmarker) {
+          try { state.handLandmarker.close(); } catch (e) {}
+          state.handLandmarker = null;
+        }
+        window.removeEventListener("sortara-theme-change", onThemeChange);
+        LS_INSTANCES.delete(parentElement);
+      };
+      return state.cleanup;
+    }
+    """,
+)
+
+
 def on_upload_change() -> None:
     reset_classification_state()
     if st.session_state.get("waste_uploader") is not None:
@@ -948,8 +2170,6 @@ def on_sample_change() -> None:
     reset_classification_state()
     st.session_state["active_source"] = "sample"
 
-
-predictor = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
 
 # Styling CSS khusus mengikuti seluruh referensi tata letak pengguna
 st.html(
@@ -2509,22 +3729,220 @@ html, body, .stApp {
         height: 165px;
     }
 }
+
+/* ============================================================================
+   GAYA HALAMAN LIVE SCANNING (MODE TERANG, MODE GELAP & RESPONSIF)
+   ============================================================================ */
+@keyframes srLivePulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.84); }
+}
+.sr-live-dot-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #22c55e;
+    display: inline-block;
+    animation: srLivePulse 1.6s ease-in-out infinite;
+}
+.sr-live-card {
+    background: #ffffff;
+    border: 1px solid #e5e5e0;
+    border-radius: 18px;
+    padding: 20px 22px;
+    margin-top: 14px;
+    margin-bottom: 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.04);
+}
+.sr-live-card-eyebrow {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #71717a;
+    margin-bottom: 12px;
+}
+.sr-live-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    margin-bottom: 14px;
+}
+.sr-live-metric {
+    background: #f8f8f6;
+    border: 1px solid #ecece8;
+    border-radius: 14px;
+    padding: 14px 16px;
+}
+.sr-live-metric-lbl {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: #71717a;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 6px;
+}
+.sr-live-metric-val {
+    font-size: 1.32rem;
+    font-weight: 800;
+    color: #111111;
+    line-height: 1.2;
+}
+.sr-live-metric-sub {
+    font-size: 0.80rem;
+    color: #52525b;
+    margin-top: 4px;
+    line-height: 1.4;
+}
+.sr-live-bin-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.sr-live-bin-row img {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    flex-shrink: 0;
+}
+.sr-live-conf-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: #e4e4e7;
+    overflow: hidden;
+    margin-top: 8px;
+    margin-bottom: 4px;
+}
+.sr-live-conf-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+}
+.sr-live-explain {
+    background: #f8f8f6;
+    border: 1px solid #ecece8;
+    border-radius: 12px;
+    padding: 14px 16px;
+    font-size: 0.88rem;
+    line-height: 1.55;
+    color: #27272a;
+}
+.sr-live-waiting {
+    background: #ffffff;
+    border: 1px dashed #d4d4d8;
+    border-radius: 16px;
+    padding: 20px 22px;
+    margin-top: 14px;
+    margin-bottom: 10px;
+}
+.sr-live-waiting-title {
+    font-size: 1.02rem;
+    font-weight: 700;
+    color: #18181b;
+    margin-bottom: 4px;
+}
+.sr-live-waiting-sub {
+    font-size: 0.86rem;
+    color: #71717a;
+    line-height: 1.5;
+}
+:root[data-sr-theme="dark"] .sr-live-card {
+    background: #121215 !important;
+    border-color: #27272a !important;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4) !important;
+}
+:root[data-sr-theme="dark"] .sr-live-card-eyebrow,
+:root[data-sr-theme="dark"] .sr-live-metric-lbl,
+:root[data-sr-theme="dark"] .sr-live-waiting-sub {
+    color: #a1a1aa !important;
+}
+:root[data-sr-theme="dark"] .sr-live-metric,
+:root[data-sr-theme="dark"] .sr-live-explain {
+    background: #1a1a20 !important;
+    border-color: #2e2e36 !important;
+    color: #e4e4e7 !important;
+}
+:root[data-sr-theme="dark"] .sr-live-metric-val,
+:root[data-sr-theme="dark"] .sr-live-waiting-title {
+    color: #f4f4f5 !important;
+}
+:root[data-sr-theme="dark"] .sr-live-metric-sub {
+    color: #d4d4d8 !important;
+}
+:root[data-sr-theme="dark"] .sr-live-conf-track {
+    background: #27272a !important;
+}
+:root[data-sr-theme="dark"] .sr-live-waiting {
+    background: #121215 !important;
+    border-color: #3f3f46 !important;
+}
+@media (max-width: 768px) {
+    .sr-live-grid {
+        grid-template-columns: 1fr;
+        gap: 10px;
+    }
+    .sr-live-card {
+        padding: 16px;
+    }
+}
 </style>
 """
 )
+
+@st.cache_data(max_entries=2)
+def load_evaluation_report(path_str: str, mtime_ns: int) -> dict | None:
+    """Memuat JSON laporan evaluasi sekali per perubahan file."""
+    try:
+        return json.loads(Path(path_str).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _fmt_id_int(value: int) -> str:
+    return f"{int(value):,}".replace(",", ".")
+
 
 # Muat data evaluasi untuk ditampilkan di Sidebar & Halaman Evaluasi
 eval_report_path = DEFAULT_MODEL_PATH.parent / "evaluation_report.json"
 cm_image_path = DEFAULT_MODEL_PATH.parent / "confusion_matrix.png"
 history_image_path = DEFAULT_MODEL_PATH.parent / "training_history.png"
 test_acc_pct = "92.4%"
+test_acc_precise_pct = "92,44%"
+total_images_count = 1500
+train_count = 1050
+val_count = 225
+test_count = 225
+correct_test_count = 208
+per_class_avg_count = 250
 eval_data_obj: dict | None = None
 if eval_report_path.exists():
-    try:
-        eval_data_obj = json.loads(eval_report_path.read_text(encoding="utf-8"))
-        test_acc_pct = f"{eval_data_obj['test_metrics']['overall_accuracy'] * 100:.1f}%"
-    except Exception:
-        eval_data_obj = None
+    eval_data_obj = load_evaluation_report(str(eval_report_path), eval_report_path.stat().st_mtime_ns)
+    if eval_data_obj is not None:
+        try:
+            acc_val = float(eval_data_obj["test_metrics"]["overall_accuracy"])
+            test_acc_pct = f"{acc_val * 100:.1f}%"
+            test_acc_precise_pct = f"{acc_val * 100:.2f}%".replace(".", ",")
+            ds_sum = eval_data_obj.get("dataset_summary", {})
+            total_images_count = int(ds_sum.get("total_images", total_images_count))
+            train_count = int(ds_sum.get("train_count", train_count))
+            val_count = int(ds_sum.get("val_count", val_count))
+            test_count = int(ds_sum.get("test_count", test_count))
+            per_cls = ds_sum.get("per_class_counts", {})
+            if per_cls:
+                per_class_avg_count = round(sum(int(v) for v in per_cls.values()) / max(1, len(per_cls)))
+            cm_rows = eval_data_obj["test_metrics"].get("confusion_matrix", [])
+            if cm_rows:
+                correct_test_count = sum(int(cm_rows[i][i]) for i in range(len(cm_rows)))
+        except Exception:
+            pass
+
+total_images_str = _fmt_id_int(total_images_count)
+train_count_str = _fmt_id_int(train_count)
+val_count_str = _fmt_id_int(val_count)
+test_count_str = _fmt_id_int(test_count)
+correct_test_str = _fmt_id_int(correct_test_count)
+per_class_avg_str = _fmt_id_int(per_class_avg_count)
 
 # === REFERENSI 4: SIDEBAR STUDIO MINIMALIS DENGAN NAVIGASI MULTI-HALAMAN ===
 sortara_logo_uri = get_sortara_logo_uri()
@@ -2543,6 +3961,20 @@ with st.sidebar:
         },
     )
     st.html('<div class="sr-side-section">Workspace</div>')
+
+    if st.button(
+        "Live Scanning",
+        key="nav_live_scan",
+        icon=":material/center_focus_strong:",
+        type="primary" if st.session_state["active_page"] == "live_scan" else "secondary",
+        width="stretch",
+    ):
+        live_session_obj = st.session_state.get("live_scan_session")
+        if isinstance(live_session_obj, LiveScanSession):
+            live_session_obj.reset()
+        st.session_state["live_scan_snapshot"] = None
+        st.session_state["active_page"] = "live_scan"
+        st.rerun()
 
     if st.button(
         "Klasifikasi foto",
@@ -2614,7 +4046,7 @@ with st.sidebar:
             <div class="sr-avatar">AI</div>
             <div>
                 <div class="sr-side-footer-name">Adit &amp; Irfan</div>
-                <div class="sr-side-footer-sub">Smart Waste AI · v1.1</div>
+                <div class="sr-side-footer-sub">Smart Waste AI · v1.2</div>
             </div>
         </div>
         """
@@ -2626,9 +4058,205 @@ st.title(f"{APP_NAME} — {APP_TAGLINE}")
 current_page = st.session_state["active_page"]
 
 # ==============================================================================
+# HALAMAN UNGGULAN: LIVE SCANNING (KAMERA DEPAN OTOMATIS + DETEKSI REAL-TIME)
+# ==============================================================================
+if current_page == "live_scan":
+    st.html(
+        """
+        <div class="sr-ed-hero" style="padding-bottom: 16px;">
+            <div class="sr-ed-pill">
+                <span class="sr-live-dot-pulse"></span>
+                <span>Live AI Real-Time · Kamera Depan Otomatis</span>
+            </div>
+            <div class="sr-ed-headline" style="margin-bottom: 10px;">
+                Live Scanning
+            </div>
+            <div class="sr-ed-lead" style="margin-bottom: 10px;">
+                Posisikan satu benda sampah di depan kamera — kotak deteksi otomatis mengunci objek,
+                mengenali kategorinya, dan menampilkan panduan tong sampah secara langsung.
+            </div>
+        </div>
+        """
+    )
+
+    if st.button(
+        "Kembali ke klasifikasi foto",
+        key="btn_back_from_live_scan",
+        icon=":material/arrow_back:",
+        width="content",
+    ):
+        live_session_obj = st.session_state.get("live_scan_session")
+        if isinstance(live_session_obj, LiveScanSession):
+            live_session_obj.reset()
+        st.session_state["live_scan_snapshot"] = None
+        st.session_state["active_page"] = "classify"
+        st.rerun()
+
+    with st.spinner("Menyiapkan model AI SORTARA untuk Live Scanning..."):
+        _ = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
+
+    def _handle_live_scan_trigger() -> None:
+        widget_state = st.session_state.get("live_scanner_widget")
+        frame_payload = None
+        if isinstance(widget_state, dict):
+            frame_payload = widget_state.get("scan_frame")
+        elif widget_state is not None:
+            frame_payload = getattr(widget_state, "scan_frame", None)
+        if not isinstance(frame_payload, dict):
+            return
+
+        seq = int(frame_payload.get("seq", 0) or 0)
+        session_obj: LiveScanSession = st.session_state["live_scan_session"]
+        if seq <= session_obj.last_seq:
+            return
+
+        predictor_obj = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
+        threshold_val = float(
+            st.session_state.get("confidence_threshold_slider", DEFAULT_CONFIDENCE_THRESHOLD)
+        )
+        new_snapshot = session_obj.process_frame(
+            predictor=predictor_obj,
+            data_url=frame_payload.get("jpeg"),
+            has_object=bool(frame_payload.get("has_object", False)),
+            confidence_threshold=threshold_val,
+            seq=seq,
+            tracker_mode=str(frame_payload.get("tracker_mode", "mediapipe")),
+        )
+        st.session_state["live_scan_snapshot"] = new_snapshot
+
+    @st.fragment
+    def render_live_scanning_fragment(threshold_val: float) -> None:
+        session_obj: LiveScanSession = st.session_state["live_scan_session"]
+        current_snapshot: LiveScanSnapshot | None = st.session_state.get("live_scan_snapshot")
+        frontend_payload = (
+            session_obj.to_frontend_payload(current_snapshot)
+            if current_snapshot is not None
+            else None
+        )
+
+        scan_res = _LIVE_SCANNER(
+            key="live_scanner_widget",
+            data={
+                "result": frontend_payload,
+                "threshold": threshold_val,
+            },
+            on_scan_frame_change=_handle_live_scan_trigger,
+        )
+
+        # Cadangan sinkronisasi bila trigger terbaca langsung pada objek return komponen
+        raw_trigger = getattr(scan_res, "scan_frame", None)
+        if isinstance(raw_trigger, dict):
+            seq = int(raw_trigger.get("seq", 0) or 0)
+            if seq > session_obj.last_seq:
+                predictor_obj = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
+                current_snapshot = session_obj.process_frame(
+                    predictor=predictor_obj,
+                    data_url=raw_trigger.get("jpeg"),
+                    has_object=bool(raw_trigger.get("has_object", False)),
+                    confidence_threshold=threshold_val,
+                    seq=seq,
+                    tracker_mode=str(raw_trigger.get("tracker_mode", "mediapipe")),
+                )
+                st.session_state["live_scan_snapshot"] = current_snapshot
+
+        snap: LiveScanSnapshot | None = st.session_state.get("live_scan_snapshot")
+        if snap is not None and snap.error_message:
+            st.error(
+                snap.error_message,
+                title="Kendala pemindaian langsung",
+                icon=":material/warning:",
+            )
+
+        if snap is not None and snap.has_object and snap.is_confident and snap.category:
+            conf_pct = snap.confidence_score * 100.0
+            conf_pct_str = f"{conf_pct:.1f}%"
+            conf_status = "Keyakinan tinggi" if conf_pct >= 80.0 else "Keyakinan cukup baik"
+            bin_svg_uri = make_colored_bin_svg_uri(snap.bin_color_guide, snap.category)
+            short_decomp = snap.decomposition_time.split("(")[0].strip()
+
+            st.html(
+                f"""
+                <div class="sr-live-card">
+                    <div class="sr-live-card-eyebrow">Hasil Deteksi Real-Time</div>
+                    <div class="sr-live-grid">
+                        <div class="sr-live-metric">
+                            <div class="sr-live-metric-lbl">Kategori Sampah</div>
+                            <div class="sr-live-metric-val">{escape(snap.category)}</div>
+                            <div class="sr-live-metric-sub">Estimasi terurai: {escape(short_decomp)}</div>
+                        </div>
+                        <div class="sr-live-metric">
+                            <div class="sr-live-metric-lbl">Masuk ke Tong</div>
+                            <div class="sr-live-bin-row">
+                                <img src="{bin_svg_uri}" alt="Tong sampah {escape(snap.category)}" />
+                                <div>
+                                    <div class="sr-live-metric-val" style="font-size:1.08rem;">{escape(snap.short_bin_label)}</div>
+                                    <div class="sr-live-metric-sub">{escape(snap.bin_color_guide)}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="sr-live-metric">
+                            <div class="sr-live-metric-lbl">Tingkat Keyakinan</div>
+                            <div class="sr-live-metric-val">{escape(conf_pct_str)}</div>
+                            <div class="sr-live-conf-track">
+                                <div class="sr-live-conf-fill" style="width:{min(100.0, max(5.0, conf_pct)):.1f}%; background:{escape(snap.bin_hex)};"></div>
+                            </div>
+                            <div class="sr-live-metric-sub">{escape(conf_status)} (ambang {threshold_val * 100:.0f}%)</div>
+                        </div>
+                    </div>
+                    <div class="sr-live-explain">
+                        <strong>Penjelasan singkat:</strong> {escape(snap.examples)}. {escape(snap.handling_advice)}
+                    </div>
+                </div>
+                """
+            )
+
+            if st.button(
+                f"Tanya Tara tentang {snap.category}",
+                key="btn_live_ask_tara",
+                icon=":material/forum:",
+                width="content",
+            ):
+                category_topic = snap.category
+                live_session_obj = st.session_state.get("live_scan_session")
+                if isinstance(live_session_obj, LiveScanSession):
+                    live_session_obj.reset()
+                st.session_state["live_scan_snapshot"] = None
+                st.session_state["active_page"] = "chat"
+                st.session_state["chat_last_topic"] = category_topic
+                st.session_state["pending_chat_prompt"] = (
+                    f"Aku baru saja scan sampah {category_topic}, masuk tong mana dan bagaimana cara memilahnya?"
+                )
+                st.rerun(scope="app")
+        else:
+            waiting_title = (
+                "Objek terlihat, sedang menstabilkan prediksi..."
+                if snap is not None and snap.has_object
+                else "Arahkan satu benda sampah ke depan kamera"
+            )
+            waiting_sub = (
+                f"Skor saat ini ({snap.confidence_score * 100:.1f}%) masih di bawah ambang {threshold_val * 100:.0f}%. Pastikan objek sampah terlihat jelas dan pencahayaan cukup."
+                if snap is not None and snap.has_object and snap.confidence_score > 0
+                else "Pegang atau posisikan satu benda sampah di depan kamera. Objek manusia otomatis diabaikan agar pemindaian tetap fokus pada sampah."
+            )
+            st.html(
+                f"""
+                <div class="sr-live-waiting">
+                    <div class="sr-live-waiting-title">{escape(waiting_title)}</div>
+                    <div class="sr-live-waiting-sub">{escape(waiting_sub)}</div>
+                </div>
+                """
+            )
+
+        st.caption(
+            f"Video diproses langsung di memori sesi berjalan tanpa disimpan permanen. {LOCAL_RULE_DISCLAIMER}"
+        )
+
+    render_live_scanning_fragment(confidence_threshold)
+
+# ==============================================================================
 # HALAMAN 2: CAKUPAN 6 KATEGORI & TONG SAMPAH BERWARNA (REFERENSI EDITORIAL BARU)
 # ==============================================================================
-if current_page == "categories":
+elif current_page == "categories":
     st.html(
         """
         <div class="sr-ed-hero">
@@ -2716,7 +4344,7 @@ elif current_page == "evaluation":
                 <span>Evaluasi Test Set terpisah · Akurasi keseluruhan {escape(test_acc_pct)}</span>
             </div>
             <div class="sr-ed-headline">
-                Evaluasi transparan performa AI pada dua ratus dua puluh lima data uji
+                Evaluasi transparan performa AI pada {escape(test_count_str)} data uji
             </div>
             <div class="sr-ed-lead">
                 Model CNN MobileNetV2 dilatih menggunakan pendekatan transfer learning (70% training, 15% validation)
@@ -2759,20 +4387,20 @@ elif current_page == "evaluation":
             <div class="sr-ed-card">
                 <div>
                     <div class="sr-ed-thumb tall">
-                        <span class="sr-ed-year">TEST SET (N=225)</span>
+                        <span class="sr-ed-year">TEST SET (N={escape(test_count_str)})</span>
                         {cm_img_tag}
                     </div>
                     <div class="sr-ed-body">
                         <div class="sr-ed-card-title">Confusion Matrix — 6 Kategori Sampah</div>
                         <div class="sr-ed-card-sub">
-                            Memetakan perbandingan antara label sebenarnya (Ground Truth) dan prediksi model pada 225 foto uji.
+                            Memetakan perbandingan antara label sebenarnya (Ground Truth) dan prediksi model pada {escape(test_count_str)} foto uji.
                         </div>
                     </div>
                 </div>
                 <div class="sr-ed-body">
                     <div class="sr-ed-tags">
                         <span class="sr-ed-tag">Akurasi {escape(test_acc_pct)}</span>
-                        <span class="sr-ed-tag">208 / 225 Benar</span>
+                        <span class="sr-ed-tag">{escape(correct_test_str)} / {escape(test_count_str)} Benar</span>
                         <span class="sr-ed-tag">Scikit-learn</span>
                     </div>
                 </div>
@@ -2780,13 +4408,13 @@ elif current_page == "evaluation":
             <div class="sr-ed-card">
                 <div>
                     <div class="sr-ed-thumb tall">
-                        <span class="sr-ed-year">10 EPOCHS</span>
+                        <span class="sr-ed-year">TRANSFER + FINE-TUNE</span>
                         {hist_img_tag}
                     </div>
                     <div class="sr-ed-body">
                         <div class="sr-ed-card-title">Kurva Training vs Validation (Accuracy &amp; Loss)</div>
                         <div class="sr-ed-card-sub">
-                            6 epoch tahap feature extraction (lr=1e-3) dilanjutkan 4 epoch fine-tuning 25 layer teratas (lr=1e-4).
+                            Tahap feature extraction (lr=1e-3) dilanjutkan fine-tuning 55 layer teratas MobileNetV2 (BN frozen, lr=8e-5) dengan data augmentasi kondisi webcam.
                         </div>
                     </div>
                 </div>
@@ -2844,7 +4472,7 @@ elif current_page == "evaluation":
                 {"".join(metric_cards_html)}
             </div>
             <div class="sr-ed-foot-note">
-                Metrik dihitung pada 15% Test Set (225 gambar dari total 1.500 gambar) yang tidak pernah digunakan selama pelatihan model.
+                Metrik dihitung pada 15% Test Set ({escape(test_count_str)} gambar dari total {escape(total_images_str)} gambar) yang tidak pernah digunakan selama pelatihan model.
             </div>
             """
         )
@@ -2914,7 +4542,7 @@ elif current_page == "about":
             </div>
             <div class="sr-bento-bar">
                 <div class="sr-bento-bar-text">
-                    Dilatih dari 1.500 foto sampah asli (250 foto per jenis sampah) dan telah diuji pada 225 foto baru.
+                    Dilatih dari {escape(total_images_str)} foto sampah asli (~{escape(per_class_avg_str)} foto per jenis sampah) dan telah diuji pada {escape(test_count_str)} foto baru.
                 </div>
                 <div class="sr-bento-bar-btn">Bisa di HP &amp; PC</div>
             </div>
@@ -2940,16 +4568,16 @@ elif current_page == "about":
             "tags": ["SORTARA AI", "Cepat & Ringan", "6 Jenis Sampah"],
         },
         {
-            "year": "1.500 FOTO",
+            "year": f"{total_images_str} FOTO",
             "symbol": "dataset",
             "accent": "#ca8a04",
-            "title": "Belajar dari 1.500 Contoh Foto Asli",
-            "sub": "Jumlah contoh merata (250 foto per kategori) agar AI adil dan akurat",
+            "title": f"Belajar dari {total_images_str} Contoh Foto Asli",
+            "sub": f"Jumlah contoh merata (~{per_class_avg_str} foto per kategori) agar AI adil dan akurat",
             "detail": (
-                "AI mempelajari 1.050 foto saat belajar, 225 foto saat latihan, dan diuji pada "
-                "225 foto baru yang belum pernah dilihat sebelumnya dengan hasil ketepatan 92,4%."
+                f"AI mempelajari {train_count_str} foto saat belajar, {val_count_str} foto saat latihan, dan diuji pada "
+                f"{test_count_str} foto baru yang belum pernah dilihat sebelumnya dengan hasil ketepatan {test_acc_pct}."
             ),
-            "tags": ["Data Seimbang", "250 Foto / Jenis", "Ketepatan 92,4%"],
+            "tags": ["Data Seimbang", f"~{per_class_avg_str} Foto / Jenis", f"Ketepatan {test_acc_pct}"],
         },
         {
             "year": "FLEKSIBEL",
@@ -3083,11 +4711,11 @@ elif current_page == "chat":
             st.rerun()
 
     chat_suggestions: dict[str, str] = {
+        ":green[:material/center_focus_strong:] Cara pakai Live Scanning": "Jelasin dong soal fitur Live Scanning di SORTARA!",
         ":green[:material/recycling:] 6 kategori sampah di SORTARA": "Apa saja 6 kategori sampah yang didukung SORTARA?",
         ":blue[:material/delete:] Panduan warna tong sampah": "Bagaimana panduan warna tong sampah di SORTARA?",
         ":orange[:material/photo_camera:] Tips foto agar akurat": "Bagaimana cara mengambil foto agar akurat dan kenapa muncul peringatan keyakinan rendah?",
         ":violet[:material/help:] Kotak pizza berminyak masuk mana?": "Kotak pizza berminyak masuk kategori sampah apa?",
-        ":red[:material/eco:] Lama plastik terurai": "Berapa lama sampah plastik terurai di alam dan apa dampaknya?",
         ":material/psychology: Cara kerja & akurasi SORTARA": "Bagaimana cara kerja AI dan berapa akurasi model SORTARA?",
     }
 
@@ -3178,8 +4806,8 @@ elif current_page == "chat":
 else:
     # === REFERENSI 2: HERO BANNER GELAP ===
     model_badge_text = (
-        "SORTARA · Akurasi Uji 92,44%"
-        if predictor.model_mode == "keras_mobilenetv2"
+        f"SORTARA · Akurasi Uji {test_acc_precise_pct}"
+        if DEFAULT_MODEL_PATH.exists()
         else "SORTARA · Mode Simulasi Visual"
     )
     st.html(
@@ -3291,9 +4919,9 @@ else:
                 st.session_state["active_source"] = "sample"
 
             st.html(
-                """
+                f"""
                 <div class="sr-card-foot">
-                    Kami memuat sampel foto asli dari 225 gambar Test Set untuk menguji model secara instan.
+                    Kami memuat sampel foto asli dari {escape(test_count_str)} gambar Test Set untuk menguji model secara instan.
                 </div>
                 """
             )
@@ -3384,7 +5012,8 @@ else:
             st.rerun()
 
         if classify_clicked:
-            with st.spinner("Menganalisis citra dengan SORTARA..."):
+            with st.spinner("Menyiapkan & menganalisis citra dengan SORTARA..."):
+                predictor = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
                 pred_result = predictor.predict(
                     validation.image,
                     filename_hint=active_filename,
@@ -3618,6 +5247,8 @@ else:
 
         # Tabel distribusi probabilitas 6 kelas tetap tersedia di bagian bawah
         with st.expander("Lihat distribusi skor keyakinan 6 kelas", icon=":material/bar_chart:"):
+            import pandas as pd
+
             prob_df = pd.DataFrame(
                 [
                     {

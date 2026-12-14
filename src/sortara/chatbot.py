@@ -231,6 +231,9 @@ _CORE_ANCHOR_WORDS: frozenset[str] = frozenset(
         "jelantah",
         "mobilenetv2",
         "klasifikasi",
+        "live",
+        "scanning",
+        "scan",
     }
 )
 
@@ -243,6 +246,10 @@ _DOMAIN_WORDS: frozenset[str] = frozenset(
         "web",
         "website",
         "fitur",
+        "live",
+        "scanning",
+        "scan",
+        "realtime",
         "kamera",
         "webcam",
         "upload",
@@ -257,6 +264,8 @@ _DOMAIN_WORDS: frozenset[str] = frozenset(
         "prediksi",
         "model",
         "mobilenetv2",
+        "onnx",
+        "mediapipe",
         "akurasi",
         "evaluasi",
         "dataset",
@@ -519,6 +528,12 @@ _DOMAIN_PHRASES: tuple[str, ...] = (
     "tong sampah",
     "waktu terurai",
     "lama terurai",
+    "live scanning",
+    "real time",
+    "kotak deteksi",
+    "kamera depan",
+    "scan sampah",
+    "onnx runtime",
 )
 
 _FOLLOWUP_CUES: tuple[str, ...] = (
@@ -547,6 +562,8 @@ _SESSION_LAST_PHOTO_CUES: tuple[str, ...] = (
     "hasil tadi",
     "foto barusan",
     "klasifikasi barusan",
+    "hasil scan tadi",
+    "scan barusan",
 )
 
 _OFF_TOPIC_GUARD_WORDS: frozenset[str] = frozenset(
@@ -1330,15 +1347,45 @@ def _build_faq_entries() -> list[FAQEntry]:
             ),
             answer=(
                 "**SORTARA** (*Sort Smarter. Waste Better.*) itu web pintar berbasis AI yang bantu kamu mengenali "
-                "jenis sampah cuma dari satu foto aja! Nanti langsung kelihatan jenis sampahnya, masuk tong warna apa, "
-                "lama terurainya, sampai ide daur ulang dan dampaknya buat lingkungan.\n\n"
+                "jenis sampah lewat **Live Scanning real-time** maupun **satu foto**! Nanti langsung kelihatan "
+                "jenis sampahnya, masuk tong warna apa, lama terurainya, sampai ide daur ulang dan dampaknya buat lingkungan.\n\n"
                 "Saat ini SORTARA mendukung **6 kategori sampah** (*Plastik, Kertas, Kaca, Logam, Organik, dan Residu*), "
                 "dan bisa kamu pakai gratis di HP maupun laptop tanpa perlu bikin akun."
             ),
             follow_ups=(
+                "Jelaskan cara kerja fitur Live Scanning di SORTARA!",
                 "Apa saja 6 kategori sampah yang didukung SORTARA?",
-                "Bagaimana cara menggunakan kamera di SORTARA?",
-                "Apakah foto saya disimpan oleh SORTARA?",
+                "Bagaimana cara menggunakan klasifikasi foto di SORTARA?",
+            ),
+        ),
+        FAQEntry(
+            entry_id="live_scanning",
+            topic="Live Scanning",
+            question="Bagaimana cara kerja fitur Live Scanning di SORTARA?",
+            patterns=(
+                "live scanning",
+                "fitur live scanning",
+                "cara pakai live scanning",
+                "jelasin soal fitur live scanning",
+                "jelaskan fitur live scanning",
+                "scan real time kamera depan",
+                "kotak deteksi bergerak live",
+                "kenapa kamera live scanning tidak deteksi wajah",
+            ),
+            answer=(
+                "**Live Scanning** adalah fitur unggulan terbaru di **SORTARA** (ada di posisi paling atas menu *Workspace* di sidebar) "
+                "buat memindai sampah secara *real-time*!\n\n"
+                "**Cara kerjanya:**\n"
+                "1. **Kamera Depan Otomatis:** Begitu menu **Live Scanning** dibuka, kamera depan langsung menyala (tampilan cermin natural, tapi teks label tetap normal dan kamera virtual seperti OBS otomatis dilewati).\n"
+                "2. **Kotak Deteksi AR + Abaikan Manusia:** MediaPipe (`ObjectDetector`, `FaceDetector`, & `HandLandmarker`) mengunci **benda sampah yang kamu pegang** dengan kotak AR bergerak — wajah dan tubuh manusia otomatis diabaikan!\n"
+                "3. **Klasifikasi Instan (~6 ms):** Potongan persegi 1:1 di dalam kotak dikirim ke model MobileNetV2 **ONNX Runtime + 2-view TTA** (`~94,44%` akurasi uji) dengan penstabil multi-frame supaya label tidak berkedip.\n"
+                "4. **Info Langsung di Bawah Kamera:** Langsung tampil **Kategori Sampah**, **Warna Tong**, **Persentase Keyakinan**, penjelasan singkat, serta tombol **Tanya Tara tentang ...**.\n\n"
+                "Untuk kembali, klik **Kembali ke klasifikasi foto** di atas kamera (kamera otomatis mati saat keluar halaman demi privasi)."
+            ),
+            follow_ups=(
+                "Bagaimana tips agar hasil Live Scanning lebih akurat?",
+                "Apakah video Live Scanning disimpan oleh server?",
+                "Kenapa Live Scanning di HP lewat Wi-Fi butuh HTTPS?",
             ),
         ),
         FAQEntry(
@@ -1394,7 +1441,7 @@ def _build_faq_entries() -> list[FAQEntry]:
         FAQEntry(
             entry_id="how_to_use",
             topic="Cara Pakai Aplikasi",
-            question="Bagaimana cara menggunakan SORTARA untuk mengklasifikasikan foto sampah?",
+            question="Bagaimana cara menggunakan SORTARA untuk mengklasifikasikan sampah?",
             patterns=(
                 "cara pakai sortara",
                 "bagaimana cara menggunakan web ini",
@@ -1404,17 +1451,18 @@ def _build_faq_entries() -> list[FAQEntry]:
                 "langkah klasifikasi sampah",
             ),
             answer=(
-                "Gampang banget! Di halaman **Klasifikasi foto**, kamu tinggal pilih salah satu dari **3 cara** ini:\n\n"
-                "1. **Buka Kamera (Paling Cepat):** Tekan tombol **Buka Kamera** buat langsung motret sampah pakai kamera HP atau webcam laptop.\n"
-                "2. **Unggah atau Pilih File:** Pilih foto dari galeri berformat **JPG, JPEG, atau PNG** (maksimal "
+                "Gampang banget! Kamu punya **2 mode utama** di sidebar *Workspace*:\n\n"
+                "- **Live Scanning (Menu Teratas):** Cukup buka halamannya, kamera depan otomatis aktif dan langsung mengunci sampah yang kamu pegang secara *real-time*.\n"
+                "- **Klasifikasi foto (3 Opsi Input):**\n"
+                "  1. **Buka Kamera:** Potret langsung 1 objek sampah pakai kamera HP atau webcam laptop.\n"
+                "  2. **Unggah atau Pilih File:** Pilih foto berformat **JPG, JPEG, atau PNG** (maksimal "
                 f"**{MAX_FILE_SIZE_MB} MB**).\n"
-                "3. **Gunakan Gambar Tester:** Mau coba-coba dulu? Pilih salah satu dari 6 kategori contoh lalu klik **Gunakan gambar tester ini**.\n\n"
-                "Kalau pratinjau fotonya sudah muncul, tinggal tekan **Klasifikasikan sampah** deh!"
+                "  3. **Gunakan Gambar Tester:** Uji instan memakai sampel foto asli dari Test Set."
             ),
             follow_ups=(
+                "Jelaskan cara kerja fitur Live Scanning di SORTARA!",
                 "Bagaimana tips mengambil foto agar hasil AI akurat?",
                 "Kenapa kamera tidak muncul atau izin kamera gagal?",
-                "Kenapa muncul peringatan keyakinan rendah?",
             ),
         ),
         FAQEntry(
@@ -1483,33 +1531,34 @@ def _build_faq_entries() -> list[FAQEntry]:
             ),
             answer=(
                 f"Di balik layar, SORTARA memakai model Computer Vision **MobileNetV2** (*Transfer Learning & Fine-Tuning*) "
-                f"yang cepat dan ringan.\n\n"
-                f"- **Data Belajar AI:** Total **{total_imgs:,} foto sampah asli** (250 foto per kategori), dengan **{test_count} foto uji** "
+                "yang kini dijalankan dengan akselerasi **ONNX Runtime + 2-view Test-Time Augmentation (TTA)**.\n\n"
+                f"- **Data Belajar AI:** Total **{total_imgs:,} foto sampah asli** (~{total_imgs // len(CLASS_LABELS)} foto per kategori), dengan **{test_count} foto uji** "
                 "yang benar-benar baru buat ngetes kepintaran modelnya.\n"
                 f"- **Hasil Akurasi Uji:** Tembus **{acc_str}** di {test_count} sampel uji independen!\n"
-                "- **Kecepatan Analisis:** Rata-rata kurang dari 2 detik.\n\n"
+                "- **Kecepatan Inferensi:** Sekitar **~6 ms per frame** untuk prediksi modelnya, plus *lazy loading* supaya web terbuka cepat.\n\n"
                 "Kalau penasaran sama grafik lengkapnya, kamu bisa mampir ke menu **Confusion Matrix & Evaluasi** di sidebar ya."
             ),
             follow_ups=(
+                "Jelaskan cara kerja fitur Live Scanning di SORTARA!",
                 "Siapa pembuat dan tim pengembang SORTARA?",
                 "Apa keterbatasan prediksi model AI SORTARA?",
-                "Bagaimana privasi foto pengguna di SORTARA?",
             ),
         ),
         FAQEntry(
             entry_id="privacy_security",
             topic="Privasi & Keamanan",
-            question="Apakah foto sampah yang diunggah atau diambil kamera disimpan di server?",
+            question="Apakah foto atau video kamera sampah disimpan di server?",
             patterns=(
                 "apakah foto disimpan permanen",
+                "apakah video live scanning disimpan",
                 "privasi pengguna sortara",
                 "apakah perlu daftar akun login",
                 "keamanan gambar yang diupload",
             ),
             answer=(
-                "Tenang aja, **privasi kamu aman!** Foto yang kamu potret atau unggah ke SORTARA cuma diproses sementara "
-                "di memori saat itu juga dan **tidak disimpan permanen** di server mana pun. Kamu juga bebas pakai web ini "
-                "**tanpa daftar atau login akun** sama sekali."
+                "Tenang aja, **privasi kamu aman!** Baik foto unggahan maupun *stream* kamera di **Live Scanning** cuma diproses "
+                "sementara di memori sesi saat itu juga dan **tidak disimpan permanen** di server mana pun. Saat kamu keluar "
+                "dari halaman Live Scanning, kamera juga otomatis langsung dimatikan. Gratis dan **tanpa login akun**!"
             ),
             follow_ups=(
                 "Bagaimana cara menghapus foto yang sedang dianalisis?",
@@ -1529,11 +1578,12 @@ def _build_faq_entries() -> list[FAQEntry]:
             answer=(
                 "Gampang banget! Lihat di pojok kiri atas sidebar sebelah logo **SORTARA**, ada tombol **switch Matahari / Bulan** "
                 "yang tinggal kamu klik buat pindah antara **Mode Terang** dan **Mode Gelap**.\n\n"
-                "Tampilannya juga sudah disesuaikan biar nyaman dipakai di layar HP, tablet, maupun laptop."
+                "Di sidebar tersedia **6 menu utama**: *Live Scanning*, *Klasifikasi foto*, *Cakupan 6 kategori & tong*, "
+                "*Tanya Tara*, *Confusion Matrix & Evaluasi*, serta *Tentang & Spesifikasi Model* — semuanya sudah responsif untuk HP maupun laptop."
             ),
             follow_ups=(
+                "Jelaskan cara kerja fitur Live Scanning di SORTARA!",
                 "Bagaimana cara menggunakan fitur kamera di HP?",
-                "Apa saja menu yang ada di SORTARA?",
             ),
         ),
         FAQEntry(
@@ -1646,10 +1696,8 @@ def _build_faq_entries() -> list[FAQEntry]:
             ),
             answer=(
                 "Biar ekspektasinya pas, ada beberapa hal yang perlu kamu tahu soal AI SORTARA:\n"
-                "1. **Satu Benda per Foto:** Modelnya difokuskan buat nebak **satu objek sampah utama** aja per foto, belum bisa "
-                "mendeteksi banyak benda sekaligus dalam sekali jepret.\n"
-                "2. **Bisa Aja Keliru:** Namanya juga prediksi AI berbasis gambar, kondisi cahaya atau bentuk yang mirip kadang "
-                "bisa bikin skornya ragu.\n"
+                "1. **Fokus 1 Benda Sampah Utama:** Baik di *Klasifikasi foto* maupun *Live Scanning*, AI dirancang buat mengunci **satu objek sampah dominan** (dan otomatis mengabaikan wajah/orang di Live Scanning).\n"
+                "2. **Material Bening & Pencahayaan:** Di ruangan agak gelap, botol kaca bening dan plastik bening punya pantulan cahaya mirip, jadi usahakan cahaya cukup terang agar hasilnya makin tepat.\n"
                 f"3. **Ikuti Aturan Daerahmu:** {LOCAL_RULE_DISCLAIMER}"
             ),
             follow_ups=(
@@ -1668,12 +1716,12 @@ def _build_faq_entries() -> list[FAQEntry]:
             ),
             answer=(
                 "**SORTARA** dan **Tara** dibuat oleh dua anggota tim:\n"
-                "- **Adit (Aditya Rafaul):** Mengurusi dataset 1.500 foto, augmentasi, pelatihan model MobileNetV2, dan evaluasi Confusion Matrix.\n"
-                "- **Irfan (Irfan Dwiki):** Merancang tampilan web Streamlit, integrasi model & rekomendasi, fitur kamera PC/HP, mode gelap, serta asisten **Tara**."
+                f"- **Adit (Aditya Rafaul):** Mengurusi dataset {total_imgs:,} foto, augmentasi, pelatihan MobileNetV2, dan evaluasi Confusion Matrix.\n"
+                "- **Irfan (Irfan Dwiki):** Merancang UI/UX Streamlit, **Live Scanning real-time**, akselerasi **ONNX Runtime**, kamera lintas perangkat, mode gelap, serta asisten **Tara**."
             ),
             follow_ups=(
                 "Bagaimana cara kerja model AI SORTARA?",
-                "Apa saja 6 kategori sampah yang didukung SORTARA?",
+                "Jelaskan cara kerja fitur Live Scanning di SORTARA!",
             ),
         ),
     ]
@@ -1773,7 +1821,16 @@ class SortaraChatbot:
             return True
         return any(
             _contains_phrase(norm_query, p)
-            for p in ("daur ulang", "tempat sampah", "tong sampah", "minyak jelantah", "eco enzyme", "bank sampah")
+            for p in (
+                "daur ulang",
+                "tempat sampah",
+                "tong sampah",
+                "minyak jelantah",
+                "eco enzyme",
+                "bank sampah",
+                "live scanning",
+                "scan sampah",
+            )
         )
 
     def _is_in_domain(
@@ -1870,11 +1927,12 @@ class SortaraChatbot:
             "user kembali bertanya seputar sampah atau SORTARA.\n\n"
             "FAKTA RESMI APLIKASI & MODEL SORTARA:\n"
             "- Nama & Tagline: SORTARA ('Sort Smarter. Waste Better.'), dibuat oleh Adit (AI/Dataset) & Irfan (Web UI/UX).\n"
-            "- Fungsi: Web klasifikasi 1 objek sampah dominan per foto menggunakan AI MobileNetV2.\n"
+            "- Fungsi: Web klasifikasi 6 kategori sampah berbasis MobileNetV2 (ONNX Runtime + 2-view TTA, ~6 ms/frame) dengan dua mode utama: Live Scanning real-time dan Klasifikasi Foto.\n"
             f"- Akurasi Model: {acc_str} pada {test_count} foto Test Set terpisah (total dataset {total_imgs:,} gambar).\n"
-            f"- 3 Opsi Input Foto: (1) Buka Kamera (utama, dukung HP & PC), (2) Upload JPG/JPEG/PNG maks {MAX_FILE_SIZE_MB} MB, (3) Gambar Tester.\n"
-            f"- Guardrail Keyakinan: Ambang default {thresh_pct}% (bisa digeser via slider sidebar 30%-90%). Privasi aman: foto diproses in-memory tanpa disimpan permanen dan tanpa login akun.\n"
-            "- UI/UX: Tersedia 5 menu sidebar (Klasifikasi foto, Cakupan 6 kategori & tong, Tanya Tara, Confusion Matrix & Evaluasi, Tentang & Spesifikasi) serta switch Mode Gelap/Terang di samping logo.\n\n"
+            "- Fitur Unggulan — Live Scanning (menu paling atas di sidebar): Otomatis menyalakan kamera depan (tampilan cermin natural, melewati kamera virtual seperti OBS). Menggunakan MediaPipe (ObjectDetector efficientdet_lite2, FaceDetector, & HandLandmarker) untuk mengunci benda sampah yang dipegang dengan kotak AR bergerak sambil mengabaikan wajah/objek manusia, memotong persegi 1:1, menstabilkan prediksi multi-frame, lalu langsung menampilkan kategori sampah, warna tong, keyakinan (%), penjelasan singkat, dan tombol 'Tanya Tara tentang ...' di bawah kamera (beserta tombol 'Kembali ke klasifikasi foto'). Kamera otomatis mati saat keluar halaman.\n"
+            f"- Halaman Klasifikasi Foto (3 Opsi Input): (1) Buka Kamera (utama, dukung HP & PC), (2) Upload JPG/JPEG/PNG maks {MAX_FILE_SIZE_MB} MB, (3) Gambar Tester dari Test Set.\n"
+            f"- Guardrail Keyakinan & Privasi: Ambang default {thresh_pct}% (bisa digeser via slider sidebar 30%-90%). Foto & video Live Scanning diproses sementara di memori tanpa disimpan permanen dan tanpa login akun. Catatan akses HP via Wi-Fi lokal (--server.address 0.0.0.0): fitur Live Scanning real-time membutuhkan HTTPS atau origin aman browser agar izin live camera bisa menyala.\n"
+            "- Navigasi & UI: Tersedia 6 menu sidebar (Live Scanning, Klasifikasi foto, Cakupan 6 kategori & tong, Tanya Tara, Confusion Matrix & Evaluasi, Tentang & Spesifikasi Model) serta switch Mode Gelap/Terang animasi lingkaran di samping logo.\n\n"
             "PANDUAN 6 KATEGORI SAMPAH SORTARA:\n"
             f"{categories_block}\n\n"
             "KASUS KHUSUS RUMAH TANGGA:\n"
@@ -1888,6 +1946,8 @@ class SortaraChatbot:
     def _infer_topic_from_answer(self, query: str, answer: str) -> str:
         """Menentukan topik singkat dari teks pertanyaan/jawaban untuk membantu konteks lanjutan."""
         tokens = tokenize_text(normalize_text(f"{query} {answer}"))
+        if "live" in tokens or "scanning" in tokens or "scan" in tokens:
+            return "Live Scanning"
         for cat in CLASS_LABELS:
             if cat.lower() in tokens:
                 return cat
@@ -1987,6 +2047,12 @@ class SortaraChatbot:
                     follow_ups = (
                         f"Berapa lama sampah {inferred_topic} terurai di alam?",
                         f"Apa ide guna ulang untuk sampah {inferred_topic}?",
+                        "Bagaimana panduan warna tong sampah di SORTARA?",
+                    )
+                elif inferred_topic == "Live Scanning":
+                    follow_ups = (
+                        "Bagaimana tips agar hasil Live Scanning lebih akurat?",
+                        "Apakah video Live Scanning disimpan di server?",
                         "Bagaimana panduan warna tong sampah di SORTARA?",
                     )
                 return ChatResponse(

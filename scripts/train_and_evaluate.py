@@ -14,6 +14,7 @@ Menjalankan alur lengkap sesuai PRD Bagian 9:
    - `docs/EVALUATION_REPORT.md`
 """
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -41,7 +42,8 @@ DOCS_DIR = PROJECT_ROOT / "docs"
 SEED = 42
 BATCH_SIZE = 32
 INITIAL_EPOCHS = 6
-FINETUNE_EPOCHS = 4
+FINETUNE_EPOCHS = 12
+POLISH_EPOCHS = 5
 
 
 def collect_dataset_files(dataset_dir: Path) -> tuple[list[str], list[int], dict[str, int]]:
@@ -73,8 +75,9 @@ def build_tf_dataset(
     aug_layer = tf.keras.Sequential(
         [
             tf.keras.layers.RandomFlip("horizontal"),
-            tf.keras.layers.RandomRotation(0.08),
-            tf.keras.layers.RandomZoom(0.08),
+            tf.keras.layers.RandomRotation(0.12),
+            tf.keras.layers.RandomZoom((-0.12, 0.12)),
+            tf.keras.layers.RandomTranslation(0.08, 0.08),
         ]
     )
 
@@ -84,8 +87,20 @@ def build_tf_dataset(
         img = tf.image.resize(img, INPUT_IMAGE_SIZE)
         if training:
             img = aug_layer(img, training=True)
+            img = tf.image.random_brightness(img, max_delta=0.18 * 255.0)
+            img = tf.image.random_contrast(img, lower=0.78, upper=1.25)
+            img = tf.image.random_saturation(img, lower=0.75, upper=1.25)
+            img = tf.clip_by_value(img, 0.0, 255.0)
         # Preprocessing MobileNetV2: (x / 127.5) - 1.0
         img = (tf.cast(img, tf.float32) / 127.5) - 1.0
+        if training:
+            noise_apply = tf.random.uniform(()) < 0.5
+            noise = tf.random.normal(shape=tf.shape(img), mean=0.0, stddev=0.025, dtype=tf.float32)
+            img = tf.cond(
+                noise_apply,
+                lambda: tf.clip_by_value(img + noise, -1.0, 1.0),
+                lambda: img,
+            )
         return img, tf.one_hot(label, depth=len(CLASS_LABELS))
 
     ds = tf.data.Dataset.from_tensor_slices((paths, labels))
@@ -106,13 +121,16 @@ def build_mobilenetv2_classifier(num_classes: int) -> tuple[tf.keras.Model, tf.k
     inputs = tf.keras.Input(shape=(INPUT_IMAGE_SIZE[0], INPUT_IMAGE_SIZE[1], 3), name="input_image")
     x = base_model(inputs, training=False)
     x = tf.keras.layers.GlobalAveragePooling2D(name="global_avg_pool")(x)
+    x = tf.keras.layers.Dropout(0.30, name="dropout_pre")(x)
+    x = tf.keras.layers.Dense(192, activation="swish", name="dense_proj")(x)
+    x = tf.keras.layers.BatchNormalization(name="head_bn")(x)
     x = tf.keras.layers.Dropout(0.25, name="dropout")(x)
     outputs = tf.keras.layers.Dense(num_classes, activation="softmax", name="class_probs")(x)
 
     model = tf.keras.Model(inputs=inputs, outputs=outputs, name="sortara_mobilenetv2")
     model.compile(
         optimizer=tf.keras.optimizers.Adam(learning_rate=1e-3),
-        loss="categorical_crossentropy",
+        loss=tf.keras.losses.CategoricalCrossentropy(label_smoothing=0.05),
         metrics=["accuracy"],
     )
     return model, base_model
@@ -143,7 +161,22 @@ def save_training_curves(history_dict: dict[str, list[float]], out_path: Path) -
     plt.close(fig)
 
 
-def main() -> None:
+def predict_with_tta(model: tf.keras.Model, paths: list[str]) -> np.ndarray:
+    """Menjalankan inferensi 2-view TTA (asli + flip horizontal) agar selaras dengan WastePredictor."""
+    orig_ds = build_tf_dataset(paths, [0] * len(paths), training=False).map(
+        lambda x, _y: x, num_parallel_calls=tf.data.AUTOTUNE
+    )
+    flip_ds = orig_ds.map(
+        lambda x: tf.image.flip_left_right(x), num_parallel_calls=tf.data.AUTOTUNE
+    )
+    probs_orig = model.predict(orig_ds, verbose=0)
+    probs_flip = model.predict(flip_ds, verbose=0)
+    return 0.5 * (
+        np.asarray(probs_orig, dtype=np.float64) + np.asarray(probs_flip, dtype=np.float64)
+    )
+
+
+def main(resume_polish: bool = False) -> None:
     tf.keras.utils.set_random_seed(SEED)
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
@@ -162,59 +195,111 @@ def main() -> None:
 
     train_ds = build_tf_dataset(X_train, y_train, training=True)
     val_ds = build_tf_dataset(X_val, y_val, training=False)
-    test_ds = build_tf_dataset(X_test, y_test, training=False)
 
-    model, base_model = build_mobilenetv2_classifier(len(CLASS_LABELS))
+    model_out_path = MODELS_DIR / "sortara_model.keras"
+    if resume_polish and model_out_path.exists():
+        print("\n--- Mode Resume Polish: Fine-Tuning LR Rendah (75 Layer Teratas, BN Frozen) ---")
+        model = tf.keras.models.load_model(model_out_path, compile=False)
+        base_model = next((ly for ly in model.layers if isinstance(ly, tf.keras.Model)), None)
+        if base_model is not None:
+            base_model.trainable = True
+            for layer in base_model.layers[:-75]:
+                layer.trainable = False
+            for layer in base_model.layers:
+                if isinstance(layer, tf.keras.layers.BatchNormalization):
+                    layer.trainable = False
+        for layer in model.layers:
+            if isinstance(layer, tf.keras.layers.BatchNormalization):
+                layer.trainable = False
 
-    print("\n--- Tahap 1: Training Classification Head (Transfer Learning) ---")
-    hist1 = model.fit(
-        train_ds,
-        validation_data=val_ds,
-        epochs=INITIAL_EPOCHS,
-        callbacks=[
-            tf.keras.callbacks.EarlyStopping(
-                monitor="val_loss", patience=3, restore_best_weights=True
-            )
-        ],
-    )
+        model.compile(
+            optimizer=tf.keras.optimizers.Adam(learning_rate=2.5e-5),
+            loss=tf.keras.losses.CategoricalCrossentropy(label_smoothing=0.05),
+            metrics=["accuracy"],
+        )
+        baseline_loss, baseline_acc = model.evaluate(val_ds, verbose=0)
+        baseline_weights = model.get_weights()
+        print(f"Baseline Val -> accuracy={baseline_acc:.4f}, loss={baseline_loss:.4f}")
 
-    print("\n--- Tahap 2: Fine-Tuning Terbatas (25 Lapisan Terakhir MobileNetV2) ---")
-    base_model.trainable = True
-    for layer in base_model.layers[:-25]:
-        layer.trainable = False
+        hist_polish = model.fit(
+            train_ds,
+            validation_data=val_ds,
+            epochs=POLISH_EPOCHS,
+            callbacks=[
+                tf.keras.callbacks.ReduceLROnPlateau(
+                    monitor="val_loss", factor=0.5, patience=1, min_lr=1e-6
+                ),
+                tf.keras.callbacks.EarlyStopping(
+                    monitor="val_loss", patience=3, restore_best_weights=True
+                ),
+            ],
+        )
+        post_loss, post_acc = model.evaluate(val_ds, verbose=0)
+        print(f"Post-Polish Val -> accuracy={post_acc:.4f}, loss={post_loss:.4f}")
+        if post_loss > baseline_loss and post_acc <= baseline_acc:
+            print("Polish tidak melampaui baseline val_loss — mengembalikan bobot baseline.")
+            model.set_weights(baseline_weights)
 
-    model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=1e-4),
-        loss="categorical_crossentropy",
-        metrics=["accuracy"],
-    )
-    hist2 = model.fit(
-        train_ds,
-        validation_data=val_ds,
-        epochs=FINETUNE_EPOCHS,
-        callbacks=[
-            tf.keras.callbacks.EarlyStopping(
-                monitor="val_loss", patience=2, restore_best_weights=True
-            )
-        ],
-    )
+        combined_history = {k: list(hist_polish.history[k]) for k in ("accuracy", "val_accuracy", "loss", "val_loss")}
+        save_training_curves(combined_history, MODELS_DIR / "training_history.png")
+    else:
+        model, base_model = build_mobilenetv2_classifier(len(CLASS_LABELS))
 
-    combined_history = {
-        k: hist1.history[k] + hist2.history[k]
-        for k in ("accuracy", "val_accuracy", "loss", "val_loss")
-    }
-    save_training_curves(combined_history, MODELS_DIR / "training_history.png")
+        print("\n--- Tahap 1: Training Classification Head (Transfer Learning) ---")
+        hist1 = model.fit(
+            train_ds,
+            validation_data=val_ds,
+            epochs=INITIAL_EPOCHS,
+            callbacks=[
+                tf.keras.callbacks.EarlyStopping(
+                    monitor="val_loss", patience=2, restore_best_weights=True
+                )
+            ],
+        )
 
-    # Tentukan rekomendasi ambang keyakinan pada Validation Set
-    val_probs = model.predict(val_ds)
+        print("\n--- Tahap 2: Fine-Tuning Terbatas (55 Lapisan Terakhir MobileNetV2, BN Frozen) ---")
+        base_model.trainable = True
+        for layer in base_model.layers[:-55]:
+            layer.trainable = False
+        for layer in base_model.layers:
+            if isinstance(layer, tf.keras.layers.BatchNormalization):
+                layer.trainable = False
+
+        model.compile(
+            optimizer=tf.keras.optimizers.Adam(learning_rate=8e-5),
+            loss=tf.keras.losses.CategoricalCrossentropy(label_smoothing=0.05),
+            metrics=["accuracy"],
+        )
+        hist2 = model.fit(
+            train_ds,
+            validation_data=val_ds,
+            epochs=FINETUNE_EPOCHS,
+            callbacks=[
+                tf.keras.callbacks.ReduceLROnPlateau(
+                    monitor="val_loss", factor=0.5, patience=2, min_lr=1e-6
+                ),
+                tf.keras.callbacks.EarlyStopping(
+                    monitor="val_loss", patience=3, restore_best_weights=True
+                ),
+            ],
+        )
+
+        combined_history = {
+            k: hist1.history[k] + hist2.history[k]
+            for k in ("accuracy", "val_accuracy", "loss", "val_loss")
+        }
+        save_training_curves(combined_history, MODELS_DIR / "training_history.png")
+
+    # Tentukan rekomendasi ambang keyakinan pada Validation Set (selaras 2-view TTA produksi)
+    val_probs = predict_with_tta(model, X_val)
     val_preds = np.argmax(val_probs, axis=1)
     val_max_conf = np.max(val_probs, axis=1)
     correct_mask = val_preds == np.asarray(y_val)
     mean_correct_conf = float(np.mean(val_max_conf[correct_mask])) if np.any(correct_mask) else 0.75
     mean_wrong_conf = float(np.mean(val_max_conf[~correct_mask])) if np.any(~correct_mask) else 0.45
 
-    print("\n--- Evaluasi Final pada Test Set Terpisah (15%) ---")
-    test_probs = model.predict(test_ds)
+    print("\n--- Evaluasi Final pada Test Set Terpisah (15%, 2-View TTA) ---")
+    test_probs = predict_with_tta(model, X_test)
     test_preds = np.argmax(test_probs, axis=1).tolist()
     test_max_conf = np.max(test_probs, axis=1)
 
@@ -241,7 +326,6 @@ def main() -> None:
             incorrect_examples.append(item)
 
     # Simpan model .keras & labels.json
-    model_out_path = MODELS_DIR / "sortara_model.keras"
     model.save(model_out_path)
 
     labels_map = {str(i): name for i, name in enumerate(CLASS_LABELS)}
@@ -290,8 +374,8 @@ def main() -> None:
         "",
         "## 2. Arsitektur & Konfigurasi Training (Bagian 9.1 & 9.3 PRD)",
         "- **Base Model:** `MobileNetV2` (`weights='imagenet'`, `include_top=False`, input `224×224×3` dengan normalisasi `[-1.0, 1.0]`).",
-        "- **Classification Head:** `GlobalAveragePooling2D` -> `Dropout(0.25)` -> `Dense(6, activation='softmax')`.",
-        f"- **Tahap Pelatihan:** {INITIAL_EPOCHS} epoch *feature extraction* (`lr=1e-3`) + {FINETUNE_EPOCHS} epoch *fine-tuning* 25 layer teratas (`lr=1e-4`).",
+        "- **Classification Head:** `GlobalAveragePooling2D` -> `Dropout(0.30)` -> `Dense(192, activation='swish')` -> `BatchNormalization` -> `Dropout(0.25)` -> `Dense(6, activation='softmax')`.",
+        f"- **Tahap Pelatihan:** {INITIAL_EPOCHS} epoch *feature extraction* (`lr=1e-3`) + hingga {FINETUNE_EPOCHS} epoch *fine-tuning* 55 layer teratas (`lr=8e-5`, BN *frozen*, *label smoothing* `0.05`).",
         "",
         "## 3. Hasil Evaluasi pada Test Set Terpisah (Bagian 9.4 PRD)",
         f"- **Overall Test Accuracy:** **{eval_report.overall_accuracy * 100:.2f}%** (`{eval_report.overall_accuracy:.4f}`)",
@@ -344,4 +428,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Latih dan evaluasi model AI SORTARA.")
+    parser.add_argument(
+        "--resume-polish",
+        action="store_true",
+        help="Lanjutkan fine-tuning LR rendah dari models/sortara_model.keras sebelum evaluasi akhir.",
+    )
+    cli_args = parser.parse_args()
+    main(resume_polish=cli_args.resume_polish)
