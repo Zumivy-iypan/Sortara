@@ -9,12 +9,12 @@ Aplikasi web klasifikasi sampah cerdas berbasis *Computer Vision* & *Deep Learni
 
 [![Live Website](https://img.shields.io/badge/🌐_Live_Website-sortara.web.id-10B981?style=for-the-badge&logo=googlechrome&logoColor=white)](https://sortara.web.id)
 <br>
-[![Version](https://img.shields.io/badge/Version-v1.2.0-111111)](https://github.com/Zumivy-iypan/Sortara/releases/tag/v1.2.0)
+[![Version](https://img.shields.io/badge/Version-v1.2.1-111111)](https://github.com/Zumivy-iypan/Sortara/releases/tag/v1.2.1)
 [![Python Version](https://img.shields.io/badge/Python-3.12%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-6ms_Inference-005CED?logo=onnx&logoColor=white)](https://onnxruntime.ai/)
 [![TensorFlow](https://img.shields.io/badge/TensorFlow-2.16%2B-FF6F00?logo=tensorflow&logoColor=white)](https://tensorflow.org/)
-[![Tests](https://img.shields.io/badge/Tests-68%20Passed-brightgreen?logo=pytest&logoColor=white)](https://pytest.org/)
+[![Tests](https://img.shields.io/badge/Tests-70%20Passed-brightgreen?logo=pytest&logoColor=white)](https://pytest.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > 🚀 **Aplikasi telah resmi go-live dan dapat diakses publik secara online di: [https://sortara.web.id](https://sortara.web.id)**
@@ -39,7 +39,7 @@ Aplikasi SORTARA telah aktif di cloud server dan siap digunakan oleh publik:
 ## 📌 Fitur Utama
 
 - **Live Scanning Real-Time (Fitur Unggulan):**
-  Kamera depan otomatis aktif dengan pelacakan AR bergerak berbasis MediaPipe (`ObjectDetector efficientdet_lite2` + `FaceDetector` + `HandLandmarker`) yang otomatis mengabaikan wajah/objek manusia, memotong objek secara persegi 1:1, dan menampilkan kategori, warna tong, keyakinan (%), serta penjelasan singkat secara langsung di bawah kamera.
+  Kamera otomatis aktif dengan **Smart Mirror** (kamera depan PC/HP tampil cermin natural, sedangkan kamera belakang HP tampil normal tanpa mirror) dan pelacakan AR bergerak berbasis MediaPipe (`ObjectDetector efficientdet_lite2` + `FaceDetector` + `HandLandmarker`) yang mengabaikan manusia dan barang latar/pameran pada tampilan awal bersih. Memotong objek secara persegi 1:1, menandai objek yang dipindai berulang dengan keyakinan `< 20%` sebagai **Bukan Sampah**, serta menampilkan kategori, warna tong, keyakinan (%), dan penjelasan singkat secara langsung di bawah kamera.
 - **Klasifikasi Sampah 6 Kategori Baku (`94,44%` Test Accuracy):**
   Mengenali sampah kategori **Kaca**, **Kertas**, **Logam**, **Organik**, **Plastik**, dan **Residu** menggunakan model transfer learning **MobileNetV2** (`4.197` foto tervalidasi) dengan akselerasi **ONNX Runtime + 2-view TTA (~6 ms/frame)** dan *lazy loading* startup (~0,6 detik).
 - **Tiga Metode Input Foto Fleksibel:**

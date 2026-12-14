@@ -3,7 +3,7 @@
 ## Smart Waste Classification System
 
 **Dokumen:** Product Requirements Document (PRD)  
-**Versi:** 2.1 (Live Scanning, ONNX Runtime & Tanya Tara Hybrid AI Release)  
+**Versi:** 2.2 (Live Scanning Smart Mirror, Guardrail Bukan Sampah <20%, ONNX Runtime & Tanya Tara)  
 **Status:** Disetujui & Diimplementasikan Penuh  
 **Tim Pengembang:** Adit (Aditya Rafaul - AI/Data Engineering) & Irfan Dwiki (Web Application & UI/UX Integration)  
 **Tanggal Rilis Terakhir:** 28 Oktober 2026 (Diperbarui: 14 Desember 2026)  
@@ -38,7 +38,7 @@ Aplikasi web dibangun di atas **Streamlit** dengan *Custom Component v2 (CCv2)* 
 - **Tiga Metode Masukan Fleksibel (Step 1):** 
   - *Opsi Utama:* Kamera langsung dengan tombol tunggal *“Buka Kamera”* yang cerdas mendeteksi perangkat (WebRTC kamera fisik pada PC dan HTML5 Environment Camera pada HP).
   - *Opsi Alternatif Kiri:* Unggah berkas gambar (JPG, JPEG, PNG $\le$ 10 MB).
-  - *Opsi Alternatif Kanan:* Pilihan gambar tester siap pakai dari 225 data uji asli untuk demonstrasi instan.
+  - *Opsi Alternatif Kanan:* Pilihan gambar tester siap pakai dari 630 data uji asli untuk demonstrasi instan.
 - **Rekomendasi Aksi & Edukasi Lingkungan (Step 3):** Tidak hanya memberikan label kategori, sistem menampilkan panduan warna tong sampah nasional, langkah pembersihan material, ide pemanfaatan ulang (*upcycling*), serta estimasi waktu terurai di alam dan bahaya jika dibuang sembarangan.
 - **Penyajian Ramah Pengguna:** Antarmuka menyederhanakan metrik kecerdasan buatan menjadi bahasa edukasi yang lugas tanpa membingungkan pengguna awam.
 
@@ -47,7 +47,7 @@ Aplikasi web dibangun di atas **Streamlit** dengan *Custom Component v2 (CCv2)* 
 ## 3. Cakupan Sistem & Batasan Operasional
 
 ### 3.1 Termasuk dalam Rilis (In-Scope)
-- **Live Scanning Real-Time (Fitur Unggulan):** Pelacakan benda sampah yang dipegang kamera depan dengan kotak AR bergerak (MediaPipe `ObjectDetector efficientdet_lite2` + `FaceDetector` + `HandLandmarker` yang otomatis mengabaikan manusia), potongan persegi 1:1, smoothing EMA multi-frame (`src/sortara/live_scanner.py`), serta kartu hasil instan lengkap dengan pintasan ke *Tanya Tara*.
+- **Live Scanning Real-Time (Fitur Unggulan):** Pelacakan benda sampah di depan kamera dengan **Smart Mirror** (kamera depan PC/HP cermin natural, kamera belakang mobile normal tanpa mirror) dan kotak AR bergerak (MediaPipe `ObjectDetector efficientdet_lite2` + `FaceDetector` + `HandLandmarker` yang mengabaikan manusia serta barang latar/pameran pada tampilan awal bersih), potongan persegi 1:1, smoothing EMA multi-frame (`src/sortara/live_scanner.py`) dengan deteksi otomatis **Bukan Sampah** bila objek yang sama dipindai berulang (`>= 4` frame) dengan keyakinan `< 20%`, serta kartu hasil instan lengkap dengan pintasan ke *Tanya Tara*.
 - **Klasifikasi Citra Objek Tunggal:** Analisis terhadap 1 objek dominan dalam bingkai foto berukuran input $224 \times 224$ piksel RGB.
 - **Dukungan 6 Kelas Sampah:** Model `sortara_model.keras` & akselerasi **ONNX Runtime** (`sortara_model.onnx`, ~6,16 ms per prediksi *2-view TTA*) terkalibrasi pada **4.197 citra** tervalidasi.
 - **Antarmuka 6 Halaman Navigasi:**
@@ -82,7 +82,7 @@ Aplikasi web dibangun di atas **Streamlit** dengan *Custom Component v2 (CCv2)* 
 | **FR-02** | Input Berkas | Menerima berkas gambar JPG, JPEG, dan PNG hingga ukuran maksimum 10 MB. | Terpenuhi |
 | **FR-03** | Validasi Berkas | Menolak berkas korup, ekstensi salah, atau melebihi batas ukuran dengan pesan kesalahan yang jelas. | Terpenuhi |
 | **FR-04** | Smart Camera | Menyediakan pengambilan foto kamera terintegrasi dengan tombol tunggal *“Buka Kamera”* yang mendukung WebRTC PC (auto-pilih USB Camera) dan kamera belakang smartphone over HTTP/IP. | Terpenuhi |
-| **FR-05** | Gambar Tester | Menyediakan pemilih kategori dari 225 sampel data uji untuk pengujian instan tanpa perlu mengunggah file. | Terpenuhi |
+| **FR-05** | Gambar Tester | Menyediakan pemilih kategori dari 630 sampel data uji untuk pengujian instan tanpa perlu mengunggah file. | Terpenuhi |
 | **FR-06** | Pratinjau Citra | Menampilkan pratinjau citra terpilih di kartu kanvas kerja sebelum proses inferensi dijalankan. | Terpenuhi |
 | **FR-07** | Preprocessing AI | Mengonversi kanal RGBA ke RGB, mengubah resolusi ke $224 \times 224$, dan normalisasi nilai piksel $[-1.0, 1.0]$. | Terpenuhi |
 | **FR-08** | Inferensi Model | Melakukan inferensi model MobileNetV2 dan mengeluarkan probabilitas untuk 6 kelas klasifikasi. | Terpenuhi |
@@ -93,7 +93,7 @@ Aplikasi web dibangun di atas **Streamlit** dengan *Custom Component v2 (CCv2)* 
 | **FR-13** | Dark / Light Mode | Tombol switch tema di samping logo SORTARA dengan animasi lingkaran membesar (*Expanding Circle*) yang mulus. | Terpenuhi |
 | **FR-14** | Auto Scroll-to-Top | Otomatis menggulirkan viewport ke paling atas setiap pengguna berganti halaman. | Terpenuhi |
 | **FR-15** | Ambang Keyakinan | Slider pengaturan ambang keyakinan minimum (30% - 90%) pada sidebar. | Terpenuhi |
-| **FR-16** | Live Scanning | Kamera depan otomatis dengan pelacakan AR bergerak anti-manusia (MediaPipe `ObjectDetector` + `FaceDetector` + `HandLandmarker`), crop persegi 1:1, smoothing EMA, dan hasil langsung di bawah kamera. | Terpenuhi |
+| **FR-16** | Live Scanning | Kamera otomatis (Smart Mirror: kamera depan mirror, kamera belakang mobile non-mirror) dengan pelacakan AR bergerak yang mengabaikan manusia/barang latar pada kondisi awal bersih, crop persegi 1:1, smoothing EMA, status **Bukan Sampah** otomatis bila objek berulang `< 20%`, dan hasil langsung di bawah kamera. | Terpenuhi |
 | **FR-17** | Tanya Tara AI FAQ | Asisten chatbot persona santai (Gemini API + fallback TF-IDF lokal) dengan guardrail konteks ketat seputar sampah & fitur SORTARA termasuk *Live Scanning*. | Terpenuhi |
 
 ---
@@ -139,7 +139,7 @@ Total dataset terdiri atas **4.197 citra valid bebas duplikat** (`700` per kelas
 2. **Responsivitas Perangkat:** Antarmuka adaptif penuh tanpa *overflow* horizontal pada layar ponsel ($\le 480\text{px}$), tablet ($\le 768\text{px}$ / $1024\text{px}$), dan monitor desktop.
 3. **Aksesibilitas & Kontras:** Rasio kontras teks terhadap latar belakang di mode gelap dan mode terang memenuhi standar WCAG 2.1 AA (tidak ada teks pudar atau tak terbaca saat efek *hover* tombol aktif).
 4. **Privasi & Keamanan:** Tidak ada data citra pengguna yang disimpan permanen ke disk server atau dikirimkan ke cloud pihak ketiga; seluruh pemrosesan berlangsung lokal di memori sesi Python berjalan.
-5. **Kualitas Kode:** Seluruh kode Python diuji menggunakan Pytest (100% lulus uji unit/integrasi) dan divalidasi dengan linter Ruff tanpa peringatan error.
+5. **Kualitas Kode:** Seluruh kode Python diuji menggunakan Pytest (70 pengujian otomatis lulus 100%) dan divalidasi dengan linter Ruff tanpa peringatan error.
 
 ---
 

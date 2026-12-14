@@ -4130,7 +4130,7 @@ with st.sidebar:
             <div class="sr-avatar">AI</div>
             <div>
                 <div class="sr-side-footer-name">Adit &amp; Irfan</div>
-                <div class="sr-side-footer-sub">Smart Waste AI · v1.2</div>
+                <div class="sr-side-footer-sub">Smart Waste AI · v1.2.1</div>
             </div>
         </div>
         """
