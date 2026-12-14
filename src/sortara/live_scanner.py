@@ -16,6 +16,7 @@ BIN_COLOR_HEX: dict[str, str] = {
     "Kertas": "#3b82f6",
     "Residu": "#94a3b8",
 }
+NON_WASTE_HEX: str = "#ef4444"
 
 
 @dataclass(frozen=True)
@@ -32,9 +33,11 @@ class LiveScanSnapshot:
     handling_advice: str
     decomposition_time: str
     preparation_steps: tuple[str, ...]
-    tracker_mode: str  # "mediapipe" | "saliency" | "searching"
+    tracker_mode: str  # "mediapipe" | "saliency" | "searching" | "low_confidence_non_waste"
     seq: int
     error_message: str | None = None
+    is_non_waste: bool = False
+    non_waste_object: str = ""
 
 
 def decode_data_url_image(data_url: str) -> Image.Image | None:
@@ -97,16 +100,21 @@ class LiveScanSession:
         alpha: float = 0.42,
         min_stable_hits: int = 2,
         min_margin: float = 0.12,
+        non_waste_max_confidence: float = 0.20,
+        min_non_waste_hits: int = 4,
     ) -> None:
         self.alpha: float = max(0.05, min(1.0, float(alpha)))
         self.min_stable_hits: int = max(1, int(min_stable_hits))
         self.min_margin: float = max(0.0, float(min_margin))
+        self.non_waste_max_confidence: float = max(0.0, min(1.0, float(non_waste_max_confidence)))
+        self.min_non_waste_hits: int = max(1, int(min_non_waste_hits))
         self.ema_probs: dict[str, float] | None = None
         self.empty_streak: int = 0
         self.last_seq: int = 0
         self.last_snapshot: LiveScanSnapshot | None = None
         self._stable_category: str | None = None
         self._stable_hits: int = 0
+        self._low_conf_hits: int = 0
 
     def reset(self) -> None:
         """Mereset riwayat smoothing EMA, nomor urut frame, kestabilan kelas, dan streak kosong."""
@@ -116,6 +124,7 @@ class LiveScanSession:
         self.last_snapshot = None
         self._stable_category = None
         self._stable_hits = 0
+        self._low_conf_hits = 0
 
     def process_frame(
         self,
@@ -221,6 +230,11 @@ class LiveScanSession:
             and self._stable_hits >= self.min_stable_hits
         )
 
+        if not confirmed and best_score < self.non_waste_max_confidence:
+            self._low_conf_hits += 1
+        else:
+            self._low_conf_hits = 0
+
         if confirmed and rec.category is not None:
             short_bin = rec.bin_color_guide.split("(")[0].strip()
             bin_hex = BIN_COLOR_HEX.get(rec.category, "#22c55e")
@@ -239,6 +253,28 @@ class LiveScanSession:
                 preparation_steps=rec.preparation_steps,
                 tracker_mode=tracker_mode,
                 seq=int(seq),
+            )
+        elif not confirmed and self._low_conf_hits >= self.min_non_waste_hits:
+            snapshot = LiveScanSnapshot(
+                has_object=True,
+                is_confident=True,
+                category="Bukan Sampah",
+                confidence_score=best_score,
+                threshold_used=confidence_threshold,
+                bin_color_guide="Tidak masuk tong sampah",
+                short_bin_label="Bukan Sampah",
+                bin_hex=NON_WASTE_HEX,
+                examples="Objek dipindai berulang dengan skor keyakinan di bawah 20% untuk seluruh 6 kategori sampah.",
+                handling_advice=(
+                    "Objek ini kemungkinan bukan termasuk 6 kategori sampah SORTARA. "
+                    "Silakan arahkan satu benda sampah yang jelas ke depan kamera."
+                ),
+                decomposition_time="Tidak berlaku",
+                preparation_steps=(),
+                tracker_mode="low_confidence_non_waste",
+                seq=int(seq),
+                is_non_waste=True,
+                non_waste_object="Objek Bukan Sampah",
             )
         else:
             snapshot = LiveScanSnapshot(
@@ -268,6 +304,8 @@ class LiveScanSession:
             "ack_seq": int(snapshot.seq),
             "has_object": bool(snapshot.has_object),
             "is_confident": bool(snapshot.is_confident),
+            "is_non_waste": bool(snapshot.is_non_waste),
+            "non_waste_object": snapshot.non_waste_object,
             "category": snapshot.category or "",
             "confidence_pct": round(float(snapshot.confidence_score) * 100.0, 1),
             "bin_hex": snapshot.bin_hex,

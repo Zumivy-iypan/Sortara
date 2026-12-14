@@ -1007,7 +1007,6 @@ _LIVE_SCANNER = st.components.v2.component(
       width: 100%;
       height: 100%;
       object-fit: contain;
-      transform: scaleX(-1);
       display: block;
       background: #09090b;
     }
@@ -1181,12 +1180,27 @@ _LIVE_SCANNER = st.components.v2.component(
       objCanvas.height = PATCH;
       const objCtx = objCanvas.getContext("2d", { willReadFrequently: true });
 
+      const isMobileDevice =
+        /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent || "") ||
+        (navigator.maxTouchPoints > 1 && window.innerWidth <= 900);
+
       const BLOCKED_NON_WASTE_LABELS = new Set([
-        "person", "chair", "couch", "bed", "dining table", "tv", "laptop",
-        "refrigerator", "oven", "microwave", "sink", "toilet", "potted plant",
-        "car", "bus", "truck", "motorcycle", "bicycle", "bench",
-        "traffic light", "fire hydrant", "stop sign",
-        "dog", "cat", "bird", "horse", "sheep", "cow", "tie"
+        "person", "bird", "cat", "dog", "horse", "sheep", "cow", "elephant",
+        "bear", "zebra", "giraffe",
+        "keyboard", "mouse", "laptop", "tv", "cell phone", "remote", "clock",
+        "microwave", "oven", "toaster", "refrigerator", "hair drier",
+        "backpack", "handbag", "suitcase", "umbrella", "tie", "scissors",
+        "teddy bear", "sports ball", "frisbee", "kite", "baseball bat",
+        "baseball glove", "skateboard", "surfboard", "tennis racket", "skis", "snowboard",
+        "chair", "couch", "bed", "dining table", "bench", "potted plant", "vase",
+        "sink", "toilet", "bicycle", "car", "motorcycle", "bus", "truck",
+        "train", "airplane", "boat", "traffic light", "fire hydrant",
+        "stop sign", "parking meter"
+      ]);
+      const PORTABLE_NON_WASTE_LABELS = new Set([
+        "keyboard", "mouse", "cell phone", "laptop", "tv", "remote",
+        "backpack", "handbag", "suitcase", "umbrella", "scissors", "clock",
+        "teddy bear", "sports ball", "vase", "tie", "hair drier", "toaster"
       ]);
 
       const state = {
@@ -1197,6 +1211,7 @@ _LIVE_SCANNER = st.components.v2.component(
         faceDetector: null,
         handLandmarker: null,
         mpState: "loading", // "loading" | "ready" | "fallback"
+        isMirrored: !isMobileDevice,
         lastDetectAt: 0,
         lastSentAt: 0,
         sentSeq: 0,
@@ -1227,8 +1242,40 @@ _LIVE_SCANNER = st.components.v2.component(
       LS_INSTANCES.set(parentElement, state);
 
       state.syncTheme();
+      video.style.transform = state.isMirrored ? "scaleX(-1)" : "none";
       const onThemeChange = () => state.syncTheme();
       window.addEventListener("sortara-theme-change", onThemeChange);
+
+      function applyMirrorMode(track, requestedFacing) {
+        let mirrored = null;
+        if (track && track.getSettings) {
+          const settings = track.getSettings();
+          if (settings && settings.facingMode === "environment") {
+            mirrored = false;
+          } else if (settings && settings.facingMode === "user") {
+            mirrored = true;
+          }
+        }
+        if (mirrored === null && track && track.label) {
+          const low = track.label.toLowerCase();
+          if (/\\b(back|rear|environment|belakang|telephoto|ultra\\s*wide)\\b/.test(low)) {
+            mirrored = false;
+          } else if (/\\b(front|user|selfie|facetime|depan)\\b/.test(low)) {
+            mirrored = true;
+          }
+        }
+        if (mirrored === null) {
+          if (requestedFacing === "environment") {
+            mirrored = false;
+          } else if (requestedFacing === "user") {
+            mirrored = true;
+          } else {
+            mirrored = !isMobileDevice;
+          }
+        }
+        state.isMirrored = mirrored;
+        video.style.transform = mirrored ? "scaleX(-1)" : "none";
+      }
 
       function setStatus(text, kind) {
         if (statusText) statusText.textContent = text;
@@ -1279,7 +1326,7 @@ _LIVE_SCANNER = st.components.v2.component(
               baseOptions: { modelAssetPath: objModelUrl },
               runningMode: "VIDEO",
               scoreThreshold: 0.25,
-              maxResults: 8,
+              maxResults: 10,
             }),
             createDetectorWithFallback(mod.FaceDetector, fileset, {
               baseOptions: { modelAssetPath: faceModelUrl },
@@ -1325,7 +1372,8 @@ _LIVE_SCANNER = st.components.v2.component(
             const exY = Math.max(0, bb.originY - bb.height * 0.25);
             const exW = Math.min(vw - exX, bb.width * 1.24);
             const exH = Math.min(vh - exY, bb.height * 1.38);
-            zones.push({ x: exX, y: exY, w: exW, h: exH });
+            const score = (f.categories && f.categories[0] && f.categories[0].score) || 0.85;
+            zones.push({ x: exX, y: exY, w: exW, h: exH, score });
           }
         } catch (e) {}
         return zones;
@@ -1757,13 +1805,14 @@ _LIVE_SCANNER = st.components.v2.component(
 
         const faceZones = getFaceExclusionZones(now, vw, vh);
         let sawHuman = faceZones.length > 0;
-        let candidate = null;
+        let wasteCandidate = null;
+        let bestWasteRank = -1;
+        const blockedPortableBoxes = [];
 
         if (state.detector && state.mpState === "ready") {
           try {
             const res = state.detector.detectForVideo(video, now);
             const detections = (res && res.detections) || [];
-            let bestScore = -1;
             const frameArea = vw * vh;
 
             for (const det of detections) {
@@ -1771,14 +1820,6 @@ _LIVE_SCANNER = st.components.v2.component(
               if (cats.length === 0) continue;
               const topCat = cats[0];
               const name = (topCat.categoryName || "").toLowerCase();
-              if (name === "person") {
-                sawHuman = true;
-                continue;
-              }
-              if (BLOCKED_NON_WASTE_LABELS.has(name)) {
-                continue;
-              }
-
               const bb = det.boundingBox;
               if (!bb || bb.width <= 0 || bb.height <= 0) continue;
 
@@ -1787,7 +1828,19 @@ _LIVE_SCANNER = st.components.v2.component(
               const bw = Math.min(vw - bx, bb.width);
               const bh = Math.min(vh - by, bb.height);
               const areaRatio = (bw * bh) / frameArea;
-              if (areaRatio < 0.02 || areaRatio > 0.72) continue;
+
+              if (name === "person") {
+                sawHuman = true;
+                continue;
+              }
+              if (BLOCKED_NON_WASTE_LABELS.has(name)) {
+                if (PORTABLE_NON_WASTE_LABELS.has(name) && areaRatio >= 0.008 && areaRatio <= 0.82) {
+                  blockedPortableBoxes.push({ x: bx, y: by, w: bw, h: bh });
+                }
+                continue;
+              }
+
+              if (areaRatio < 0.015 || areaRatio > 0.72) continue;
               if (overlapsHumanZone(bx, by, bw, bh, faceZones, 0.45)) {
                 sawHuman = true;
                 continue;
@@ -1798,9 +1851,9 @@ _LIVE_SCANNER = st.components.v2.component(
               const dist = Math.hypot(cx - 0.5, cy - 0.5);
               const rank = (topCat.score || 0.3) * (1.0 - 0.32 * dist);
 
-              if (rank > bestScore) {
-                bestScore = rank;
-                candidate = { x: bx, y: by, w: bw, h: bh, mode: "mediapipe" };
+              if (rank > bestWasteRank) {
+                bestWasteRank = rank;
+                wasteCandidate = { x: bx, y: by, w: bw, h: bh, mode: "mediapipe" };
               }
             }
           } catch (e) {
@@ -1808,9 +1861,14 @@ _LIVE_SCANNER = st.components.v2.component(
           }
         }
 
-        // Prioritas 2: Jika ObjectDetector belum mengenali kemasan/sachet non-COCO, lacak objek yang sedang dipegang tangan
+        // Prioritas 2: Jika ObjectDetector belum mengenali kemasan/sachet non-COCO, lacak objek yang dipegang tangan
+        // (kecuali bila yang dipegang adalah barang non-sampah seperti keyboard/mouse/HP/tas)
+        let candidate = wasteCandidate;
         if (!candidate && state.mpState === "ready") {
-          candidate = detectHandHeldObject(now, vw, vh, faceZones);
+          const hh = detectHandHeldObject(now, vw, vh, faceZones);
+          if (hh && !overlapsHumanZone(hh.x, hh.y, hh.w, hh.h, blockedPortableBoxes, 0.25)) {
+            candidate = hh;
+          }
         }
 
         state.humanVisible = sawHuman;
@@ -2019,7 +2077,7 @@ _LIVE_SCANNER = st.components.v2.component(
           sendCropToPython(state.lockedBox ? state.smoothBox : null, vw, vh);
         }
 
-        // Map video box onto mirrored display overlay cleanly
+        // Map video box onto mirrored or un-mirrored display overlay dynamically
         if (state.lockedBox && state.smoothBox) {
           const scale = Math.min(cw / vw, ch / vh);
           const drawW = vw * scale;
@@ -2027,7 +2085,9 @@ _LIVE_SCANNER = st.components.v2.component(
           const offX = (cw - drawW) / 2;
           const offY = (ch - drawH) / 2;
 
-          const dispX = offX + drawW - ((state.smoothBox.x + state.smoothBox.w) * scale);
+          const dispX = state.isMirrored
+            ? offX + drawW - ((state.smoothBox.x + state.smoothBox.w) * scale)
+            : offX + (state.smoothBox.x * scale);
           const dispY = offY + (state.smoothBox.y * scale);
           const dispW = state.smoothBox.w * scale;
           const dispH = state.smoothBox.h * scale;
@@ -2035,7 +2095,12 @@ _LIVE_SCANNER = st.components.v2.component(
           const res = state.latestResult;
           let boxColor = "#22c55e";
           let labelText = "Menganalisis...";
-          if (res && res.has_object && res.is_confident && res.category) {
+          if (res && res.has_object && res.is_non_waste) {
+            boxColor = "#ef4444";
+            const pct = Math.round(res.confidence_pct || 0);
+            labelText = pct > 0 ? ("Bukan Sampah · " + pct + "%") : "Bukan Sampah";
+            setStatus("Bukan Sampah (keyakinan < 20%)", "err");
+          } else if (res && res.has_object && res.is_confident && res.category) {
             boxColor = res.bin_hex || "#22c55e";
             labelText = res.category + " · " + Math.round(res.confidence_pct) + "%";
             setStatus("Terdeteksi: " + res.category + " (" + Math.round(res.confidence_pct) + "%)", "active");
@@ -2065,9 +2130,17 @@ _LIVE_SCANNER = st.components.v2.component(
         }
 
         try {
+          const defaultFacing = isMobileDevice ? "environment" : "user";
           const constraints = deviceId
             ? { video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }
-            : { video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+            : {
+                video: {
+                  facingMode: isMobileDevice ? { ideal: "environment" } : "user",
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                },
+                audio: false,
+              };
           const stream = await navigator.mediaDevices.getUserMedia(constraints);
           if (state.destroyed) {
             stream.getTracks().forEach((tr) => tr.stop());
@@ -2075,9 +2148,16 @@ _LIVE_SCANNER = st.components.v2.component(
           }
           state.stream = stream;
           video.srcObject = stream;
+          const curTrack = stream.getVideoTracks()[0];
+          applyMirrorMode(curTrack, !deviceId ? defaultFacing : null);
           permOverlay.style.display = "none";
           await video.play().catch(() => {});
-          setStatus("Kamera depan aktif · Memindai...", "active");
+          setStatus(
+            state.isMirrored
+              ? "Kamera depan aktif · Memindai..."
+              : "Kamera belakang aktif · Memindai...",
+            "active"
+          );
 
           // Skip OBS / virtual cameras automatically & show dropdown if multiple physical webcams exist
           if (!deviceId && navigator.mediaDevices.enumerateDevices) {
@@ -2094,15 +2174,19 @@ _LIVE_SCANNER = st.components.v2.component(
                 devSelect.appendChild(opt);
                 const low = label.toLowerCase();
                 if (!low.includes("obs") && !low.includes("virtual") && !low.includes("vtube")) {
-                  if (low.includes("front") || low.includes("integrated") || low.includes("usb") || low.includes("webcam")) {
+                  if (isMobileDevice && /\\b(back|rear|environment|belakang)\\b/.test(low)) {
+                    preferredId = cam.deviceId;
+                  } else if (!isMobileDevice && (low.includes("front") || low.includes("integrated") || low.includes("usb") || low.includes("webcam"))) {
                     preferredId = cam.deviceId;
                   }
                 }
               });
-              devSelect.value = preferredId;
+              const curSettings = curTrack && curTrack.getSettings ? curTrack.getSettings() : {};
+              const curDeviceId = curSettings.deviceId || "";
+              const hasCurInList = curDeviceId && cams.some((c) => c.deviceId === curDeviceId);
+              devSelect.value = hasCurInList ? curDeviceId : preferredId;
               devSelect.style.display = cams.length > 1 ? "inline-block" : "none";
 
-              const curTrack = stream.getVideoTracks()[0];
               const curLabel = (curTrack && curTrack.label ? curTrack.label : "").toLowerCase();
               if ((curLabel.includes("obs") || curLabel.includes("virtual") || curLabel.includes("vtube")) && cams.length > 1) {
                 devSelect.value = preferredId;
@@ -4066,7 +4150,7 @@ if current_page == "live_scan":
         <div class="sr-ed-hero" style="padding-bottom: 16px;">
             <div class="sr-ed-pill">
                 <span class="sr-live-dot-pulse"></span>
-                <span>Live AI Real-Time · Kamera Depan Otomatis</span>
+                <span>Live AI Real-Time · Kamera Otomatis</span>
             </div>
             <div class="sr-ed-headline" style="margin-bottom: 10px;">
                 Live Scanning
@@ -4095,6 +4179,27 @@ if current_page == "live_scan":
     with st.spinner("Menyiapkan model AI SORTARA untuk Live Scanning..."):
         _ = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
 
+    def _process_live_scan_payload(frame_payload: dict[str, object]) -> LiveScanSnapshot | None:
+        seq = int(frame_payload.get("seq", 0) or 0)
+        session_obj: LiveScanSession = st.session_state["live_scan_session"]
+        if seq <= session_obj.last_seq:
+            return None
+
+        predictor_obj = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
+        threshold_val = float(
+            st.session_state.get("confidence_threshold_slider", DEFAULT_CONFIDENCE_THRESHOLD)
+        )
+        new_snapshot = session_obj.process_frame(
+            predictor=predictor_obj,
+            data_url=frame_payload.get("jpeg"),  # type: ignore[arg-type]
+            has_object=bool(frame_payload.get("has_object", False)),
+            confidence_threshold=threshold_val,
+            seq=seq,
+            tracker_mode=str(frame_payload.get("tracker_mode", "mediapipe")),
+        )
+        st.session_state["live_scan_snapshot"] = new_snapshot
+        return new_snapshot
+
     def _handle_live_scan_trigger() -> None:
         widget_state = st.session_state.get("live_scanner_widget")
         frame_payload = None
@@ -4104,25 +4209,7 @@ if current_page == "live_scan":
             frame_payload = getattr(widget_state, "scan_frame", None)
         if not isinstance(frame_payload, dict):
             return
-
-        seq = int(frame_payload.get("seq", 0) or 0)
-        session_obj: LiveScanSession = st.session_state["live_scan_session"]
-        if seq <= session_obj.last_seq:
-            return
-
-        predictor_obj = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
-        threshold_val = float(
-            st.session_state.get("confidence_threshold_slider", DEFAULT_CONFIDENCE_THRESHOLD)
-        )
-        new_snapshot = session_obj.process_frame(
-            predictor=predictor_obj,
-            data_url=frame_payload.get("jpeg"),
-            has_object=bool(frame_payload.get("has_object", False)),
-            confidence_threshold=threshold_val,
-            seq=seq,
-            tracker_mode=str(frame_payload.get("tracker_mode", "mediapipe")),
-        )
-        st.session_state["live_scan_snapshot"] = new_snapshot
+        _process_live_scan_payload(frame_payload)
 
     @st.fragment
     def render_live_scanning_fragment(threshold_val: float) -> None:
@@ -4146,18 +4233,7 @@ if current_page == "live_scan":
         # Cadangan sinkronisasi bila trigger terbaca langsung pada objek return komponen
         raw_trigger = getattr(scan_res, "scan_frame", None)
         if isinstance(raw_trigger, dict):
-            seq = int(raw_trigger.get("seq", 0) or 0)
-            if seq > session_obj.last_seq:
-                predictor_obj = get_waste_predictor(str(DEFAULT_MODEL_PATH), str(DEFAULT_LABELS_PATH))
-                current_snapshot = session_obj.process_frame(
-                    predictor=predictor_obj,
-                    data_url=raw_trigger.get("jpeg"),
-                    has_object=bool(raw_trigger.get("has_object", False)),
-                    confidence_threshold=threshold_val,
-                    seq=seq,
-                    tracker_mode=str(raw_trigger.get("tracker_mode", "mediapipe")),
-                )
-                st.session_state["live_scan_snapshot"] = current_snapshot
+            _process_live_scan_payload(raw_trigger)
 
         snap: LiveScanSnapshot | None = st.session_state.get("live_scan_snapshot")
         if snap is not None and snap.error_message:
@@ -4167,7 +4243,42 @@ if current_page == "live_scan":
                 icon=":material/warning:",
             )
 
-        if snap is not None and snap.has_object and snap.is_confident and snap.category:
+        if snap is not None and snap.has_object and snap.is_non_waste:
+            conf_pct = snap.confidence_score * 100.0
+            conf_label = f"{conf_pct:.1f}%"
+            conf_bar_pct = min(100.0, max(8.0, conf_pct))
+
+            st.html(
+                f"""
+                <div class="sr-live-card">
+                    <div class="sr-live-card-eyebrow" style="color:#ef4444;">Hasil Deteksi Real-Time · Non-Sampah</div>
+                    <div class="sr-live-grid">
+                        <div class="sr-live-metric">
+                            <div class="sr-live-metric-lbl">Kategori Deteksi</div>
+                            <div class="sr-live-metric-val" style="color:#ef4444;">Bukan Sampah</div>
+                            <div class="sr-live-metric-sub">Terdeteksi berulang dengan keyakinan &lt; 20%</div>
+                        </div>
+                        <div class="sr-live-metric">
+                            <div class="sr-live-metric-lbl">Status Pembuangan</div>
+                            <div class="sr-live-metric-val" style="font-size:1.08rem;">Tidak Masuk Tong</div>
+                            <div class="sr-live-metric-sub">Bukan termasuk 6 kategori sampah SORTARA</div>
+                        </div>
+                        <div class="sr-live-metric">
+                            <div class="sr-live-metric-lbl">Tingkat Keyakinan</div>
+                            <div class="sr-live-metric-val">{escape(conf_label)}</div>
+                            <div class="sr-live-conf-track">
+                                <div class="sr-live-conf-fill" style="width:{conf_bar_pct:.1f}%; background:#ef4444;"></div>
+                            </div>
+                            <div class="sr-live-metric-sub">Di bawah 20% pada 6 kategori sampah</div>
+                        </div>
+                    </div>
+                    <div class="sr-live-explain">
+                        <strong>Catatan:</strong> {escape(snap.examples)} {escape(snap.handling_advice)}
+                    </div>
+                </div>
+                """
+            )
+        elif snap is not None and snap.has_object and snap.is_confident and snap.category:
             conf_pct = snap.confidence_score * 100.0
             conf_pct_str = f"{conf_pct:.1f}%"
             conf_status = "Keyakinan tinggi" if conf_pct >= 80.0 else "Keyakinan cukup baik"
@@ -4236,7 +4347,7 @@ if current_page == "live_scan":
             waiting_sub = (
                 f"Skor saat ini ({snap.confidence_score * 100:.1f}%) masih di bawah ambang {threshold_val * 100:.0f}%. Pastikan objek sampah terlihat jelas dan pencahayaan cukup."
                 if snap is not None and snap.has_object and snap.confidence_score > 0
-                else "Pegang atau posisikan satu benda sampah di depan kamera. Objek manusia otomatis diabaikan agar pemindaian tetap fokus pada sampah."
+                else "Pegang atau posisikan satu benda sampah di depan kamera. Objek manusia otomatis diabaikan; jika objek yang sama dipindai berulang dengan keyakinan di bawah 20%, sistem akan menandainya sebagai Bukan Sampah."
             )
             st.html(
                 f"""

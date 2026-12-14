@@ -7,6 +7,7 @@ from PIL import Image
 from sortara.config import CLASS_LABELS
 from sortara.live_scanner import (
     BIN_COLOR_HEX,
+    NON_WASTE_HEX,
     LiveScanSession,
     decode_data_url_image,
 )
@@ -184,3 +185,78 @@ def test_live_scan_session_low_confidence_and_empty_streak_reset():
     assert cleared.is_confident is False
     assert cleared.category is None
     assert cleared.tracker_mode == "searching"
+
+
+def test_live_scan_session_repeated_below_20pct_becomes_non_waste():
+    session = LiveScanSession(alpha=0.6, min_stable_hits=2, min_margin=0.12)
+    very_low_probs = {
+        "Kaca": 0.18,
+        "Kertas": 0.17,
+        "Logam": 0.17,
+        "Organik": 0.16,
+        "Plastik": 0.16,
+        "Residu": 0.16,
+    }
+    predictor = _StubPredictor([very_low_probs])
+    data_url = _make_jpeg_data_url()
+
+    # Frame 1..3 dengan keyakinan < 20% belum langsung dikunci sebagai Bukan Sampah
+    for seq in (1, 2, 3):
+        snap = session.process_frame(
+            predictor=predictor,
+            data_url=data_url,
+            has_object=True,
+            confidence_threshold=0.60,
+            seq=seq,
+            tracker_mode="hand_held",
+        )
+        assert snap.is_non_waste is False
+        assert snap.is_confident is False
+
+    # Frame ke-4 berturut-turut di bawah 20% -> dikategorikan Bukan Sampah
+    snap4 = session.process_frame(
+        predictor=predictor,
+        data_url=data_url,
+        has_object=True,
+        confidence_threshold=0.60,
+        seq=4,
+        tracker_mode="hand_held",
+    )
+    assert snap4.has_object is True
+    assert snap4.is_confident is True
+    assert snap4.is_non_waste is True
+    assert snap4.category == "Bukan Sampah"
+    assert snap4.tracker_mode == "low_confidence_non_waste"
+    assert snap4.bin_hex == NON_WASTE_HEX
+    assert snap4.confidence_score == pytest.approx(0.18, abs=1e-3)
+
+    payload = session.to_frontend_payload(snap4)
+    assert payload["is_non_waste"] is True
+    assert payload["category"] == "Bukan Sampah"
+    assert payload["bin_hex"] == NON_WASTE_HEX
+
+
+def test_live_scan_session_above_20pct_below_threshold_stays_stabilizing():
+    session = LiveScanSession(alpha=0.6, min_stable_hits=2, min_margin=0.12)
+    mid_low_probs = {
+        "Kaca": 0.35,
+        "Kertas": 0.25,
+        "Logam": 0.15,
+        "Organik": 0.10,
+        "Plastik": 0.10,
+        "Residu": 0.05,
+    }
+    predictor = _StubPredictor([mid_low_probs])
+    data_url = _make_jpeg_data_url()
+
+    for seq in (1, 2, 3, 4, 5):
+        snap = session.process_frame(
+            predictor=predictor,
+            data_url=data_url,
+            has_object=True,
+            confidence_threshold=0.60,
+            seq=seq,
+            tracker_mode="hand_held",
+        )
+        assert snap.is_non_waste is False
+        assert snap.is_confident is False
